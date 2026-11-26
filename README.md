@@ -31,11 +31,10 @@ Terminal interativo e automação em **TypeScript / Node.js** para enviar PDFs d
      - **Layout** (`Normal`, `Booklet`, `N-Up`) e **Orientação** (`Retrato`, `Paisagem`)
      - Quantidade de cópias e se deseja **Imprimir agora** (`s`) ou deixar no **Hold** (`N`)
 
-### 2. Monitoramento Contínuo de Pasta (`--watch`)
-Quando você arrasta uma pasta no modo interativo, ele pergunta:
-- `Manter analisando esta pasta enquanto o terminal estiver aberto? [S/n]`
+### 2. Monitoramento Contínuo de Pasta (`--watch` e `iniciar-hotfolder.bat`)
+Já existe uma pasta `hotfolder\` pronta dentro deste projeto. Basta dar **dois cliques** em `iniciar-hotfolder.bat` e qualquer PDF salvo dentro de `hotfolder\` será enviado e configurado automaticamente segundo as regras de [DIRETRIZES-NOMES.md](DIRETRIZES-NOMES.md).
 
-Ou inicie direto pela linha de comando:
+Ou inicie manualmente para qualquer outra pasta:
 ```powershell
 # Monitora a pasta e configura cada novo PDF automaticamente pelo nome:
 npx tsx src/index.ts "C:\caminho\pasta" --watch

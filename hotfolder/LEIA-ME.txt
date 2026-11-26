@@ -1,0 +1,2 @@
+Coloque ou exporte seus arquivos PDF aqui dentro.
+Com o "iniciar-hotfolder.bat" aberto, qualquer PDF salvo nesta pasta será detectado automaticamente e enviado para a Konica conforme o nome do arquivo (veja DIRETRIZES-NOMES.md).
