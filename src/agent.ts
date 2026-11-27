@@ -155,7 +155,7 @@ async function processFolderPdf(
     pushLog(state, `Enviando "${fileName}" (${preset.folder})...`);
     renderDashboard(ws, state);
 
-    const jobId = await client.submitPdf(processingPath);
+    const jobId = await client.submitPdf(processingPath, undefined, false, fileName);
     const details = await client.getJobDetails(jobId);
     await client.lockJobs([jobId]);
     const updated = buildConfiguredJobData(details, choice);

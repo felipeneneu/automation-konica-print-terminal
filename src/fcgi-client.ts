@@ -213,13 +213,14 @@ export class KonicaFcgiClient {
     filePath: string,
     containerId: number = KONICA_HOLD_CONTAINER,
     riped: boolean = false,
+    uploadFileName?: string,
   ): Promise<number> {
     const s = this.requireSession();
     const beforeJobs = await this.getHoldJobs(containerId);
     const beforeIds = new Set(beforeJobs.map((j) => j.jobId));
 
     const bytes = await fs.readFile(filePath);
-    const fileName = path.basename(filePath);
+    const fileName = uploadFileName ?? path.basename(filePath).replace(/\.processing$/i, '');
     const baseNameNoExt = fileName.replace(/\.pdf$/i, '');
     const blob = new Blob([bytes], { type: 'application/pdf' });
 
