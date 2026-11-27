@@ -107,6 +107,7 @@ function renderDashboard(ws: BootstrappedWorkspace, state: AgentState): void {
   console.log(`  KONICA AGENT  |  ${state.deviceName}  |  Usuário: ${state.user}`);
   console.log('======================================================================');
   console.log(`  Bypass/Bandeja : ${mbtLabel}`);
+  console.log(`  Perfis Konica  : ${state.profiles.length} perfil(is) carregado(s)`);
   console.log(`  Fila Hold      : ${state.holdCount} job(s) de "${state.user}"`);
   console.log(`  Sessão atual   : ${state.sentCount} enviado(s) | ${state.errorCount} erro(s)`);
   console.log(`  Hotfolder raiz : ${ws.hotfolderDir}`);
@@ -164,6 +165,9 @@ async function processFolderPdf(
   }
 
   try {
+    // Atualiza bandejas e perfis da Konica antes de resolver para pegar perfis recém-criados
+    await refreshMachineState(client, state).catch(() => {});
+
     const { choice, trayMismatchWarning } = resolveFolderJobChoice(
       fileName,
       preset,
@@ -217,6 +221,9 @@ async function handleTerminalDroppedFiles(
     pushLog(state, 'Nenhum PDF válido encontrado no caminho informado.');
     return;
   }
+
+  // Atualiza perfis antes de analisar arquivos arrastados no terminal
+  await refreshMachineState(client, state).catch(() => {});
 
   let copiedToHotfolder = false;
   for (const file of files) {
