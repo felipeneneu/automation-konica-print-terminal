@@ -10,6 +10,13 @@ export interface ParsedJobHints {
   paperSizeHint: '330x480' | 'A4' | 'A3' | null;
   matchedProfile: PaperProfileInfo | null;
   matchedTray: InputTrayInfo | null;
+  copies: number | null;
+  printOverride: boolean | null;
+  binding: 'Left' | 'Top' | null;
+  colorMode: 'Auto' | 'Color' | 'Grayscale' | null;
+  faceUp: boolean | null;
+  layout: 'None' | 'Booklet' | 'NUp' | null;
+  orientation: 'Port' | 'Land' | null;
 }
 
 function normalizeText(value: string): string {
@@ -106,6 +113,61 @@ export function parseJobFileName(
       ) ?? null;
   }
 
+  // 7. Cópias explícitas (ex.: 10x, x25, 50copias, 12cp) — ignora 100un e dimensões 10x15
+  let copies: number | null = null;
+  const copiesExplicit = norm.match(/(?:^|[\s\-_])(\d{1,5})\s*(?:copias?|cp)\b/);
+  const copiesSuffixX = norm.match(/(?:^|[\s\-_])(\d{1,5})x(?=[\s\-_.]|$)/);
+  const copiesPrefixX = norm.match(/(?:^|[\s\-_])x(\d{1,5})(?=[\s\-_.]|$)/);
+  const rawCopies = copiesExplicit?.[1] ?? copiesSuffixX?.[1] ?? copiesPrefixX?.[1];
+  if (rawCopies) {
+    const parsed = Number(rawCopies);
+    if (Number.isInteger(parsed) && parsed >= 1) copies = parsed;
+  }
+
+  // 8. Ação direta ([PRINT] / [IMPRIMIR] / --print vs [HOLD])
+  let printOverride: boolean | null = null;
+  if (/\[(?:print|imprimir)\]|--print\b/.test(norm)) {
+    printOverride = true;
+  } else if (/\[hold\]|--hold\b/.test(norm)) {
+    printOverride = false;
+  }
+
+  // 9. Giro (Binding), Cor, Acabamento, Layout e Orientação
+  let binding: 'Left' | 'Top' | null = null;
+  if (/\bborda\s*curta\b|\btop\b/.test(norm)) {
+    binding = 'Top';
+  } else if (/\bborda\s*longa\b/.test(norm)) {
+    binding = 'Left';
+  }
+
+  let colorMode: 'Auto' | 'Color' | 'Grayscale' | null = null;
+  if (/\bp&?b\b|\bmono\b|\bgrayscale\b|\bpreto\s*e?\s*branco\b/.test(norm)) {
+    colorMode = 'Grayscale';
+  } else if (/\bcolor(?:ido)?\b|\bcor\b/.test(norm)) {
+    colorMode = 'Color';
+  }
+
+  let faceUp: boolean | null = null;
+  if (/\bfacedown\b|\bface\s*down\b/.test(norm)) {
+    faceUp = false;
+  } else if (/\bfaceup\b|\bface\s*up\b/.test(norm)) {
+    faceUp = true;
+  }
+
+  let layout: 'None' | 'Booklet' | 'NUp' | null = null;
+  if (/\bbooklet\b|\blivreto\b/.test(norm)) {
+    layout = 'Booklet';
+  } else if (/\bnup\b|\bn-up\b/.test(norm)) {
+    layout = 'NUp';
+  }
+
+  let orientation: 'Port' | 'Land' | null = null;
+  if (/\bpaisagem\b|\bland(?:scape)?\b/.test(norm)) {
+    orientation = 'Land';
+  } else if (/\bretrato\b|\bport(?:rait)?\b/.test(norm)) {
+    orientation = 'Port';
+  }
+
   return {
     fileName,
     duplex,
@@ -115,5 +177,12 @@ export function parseJobFileName(
     paperSizeHint,
     matchedProfile,
     matchedTray,
+    copies,
+    printOverride,
+    binding,
+    colorMode,
+    faceUp,
+    layout,
+    orientation,
   };
 }

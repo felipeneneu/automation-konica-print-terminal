@@ -74,6 +74,34 @@ describe('konica-cli parseJobFileName', () => {
     expect(res.matchedProfile?.MainPaperProfileIndex).toBe(2);
     expect(res.matchedTray).toBeNull();
   });
+
+  it('detecta copias (10x, 50copias, 25cp) sem confundir com unidades (100un) ou dimensoes (10x15)', () => {
+    expect(parseJobFileName('31679 - Cartao - 10x.pdf', MOCK_PROFILES, MOCK_TRAYS).copies).toBe(10);
+    expect(parseJobFileName('31679 - Cartao - x25.pdf', MOCK_PROFILES, MOCK_TRAYS).copies).toBe(25);
+    expect(parseJobFileName('31679 - Cartao - 50copias.pdf', MOCK_PROFILES, MOCK_TRAYS).copies).toBe(50);
+    expect(parseJobFileName('31679 - Cartao - 12cp.pdf', MOCK_PROFILES, MOCK_TRAYS).copies).toBe(12);
+    expect(parseJobFileName('31679 - Cartao - 100un.pdf', MOCK_PROFILES, MOCK_TRAYS).copies).toBeNull();
+    expect(parseJobFileName('31679 - Cartaz 10x15 - 300g.pdf', MOCK_PROFILES, MOCK_TRAYS).copies).toBeNull();
+  });
+
+  it('detecta overrides de acao, giro, cor, acabamento, layout e orientacao', () => {
+    const res = parseJobFileName(
+      '31800 - Livreto - [PRINT] - borda curta - pb - facedown - booklet - paisagem.pdf',
+      MOCK_PROFILES,
+      MOCK_TRAYS,
+    );
+    expect(res.printOverride).toBe(true);
+    expect(res.binding).toBe('Top');
+    expect(res.colorMode).toBe('Grayscale');
+    expect(res.faceUp).toBe(false);
+    expect(res.layout).toBe('Booklet');
+    expect(res.orientation).toBe('Land');
+
+    const holdRes = parseJobFileName('31801 - Flyer - [HOLD] - color - faceup.pdf', MOCK_PROFILES, MOCK_TRAYS);
+    expect(holdRes.printOverride).toBe(false);
+    expect(holdRes.colorMode).toBe('Color');
+    expect(holdRes.faceUp).toBe(true);
+  });
 });
 
 describe('konica-cli parseDroppedPaths', () => {
