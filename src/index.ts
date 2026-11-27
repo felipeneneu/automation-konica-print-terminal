@@ -8,7 +8,16 @@ import {
   type InputTrayInfo,
   type PaperProfileInfo,
 } from './fcgi-client.js';
+import {
+  askYesNo,
+  buildChoiceInteractively,
+  formatTrayLabel,
+  parseDroppedPaths,
+  resolvePdfFiles,
+} from './interactive.js';
 import { parseJobFileName } from './name-parser.js';
+
+export { parseDroppedPaths };
 import {
   buildConfiguredJobData,
   loadScriptConfig,
@@ -79,192 +88,6 @@ function parseCliArgs(argv: string[]): CliArgs {
     }
   }
   return result;
-}
-
-/**
- * Separa múltiplos caminhos arrastados para o terminal (com ou sem aspas, inclusive PowerShell `& '...'`).
- */
-export function parseDroppedPaths(rawLine: string): string[] {
-  const cleaned = rawLine.trim().replace(/^&\s+/, '');
-  if (!cleaned) return [];
-
-  const paths: string[] = [];
-  const regex = /"([^"]+)"|'([^']+)'|(\S+)/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(cleaned)) !== null) {
-    const p = (match[1] ?? match[2] ?? match[3] ?? '').trim();
-    if (p) paths.push(p);
-  }
-  return paths;
-}
-
-/**
- * Expande arquivos e pastas para uma lista ordenada de caminhos `.pdf` existentes.
- */
-async function resolvePdfFiles(rawPaths: string[]): Promise<string[]> {
-  const pdfs: string[] = [];
-  for (const p of rawPaths) {
-    try {
-      const stat = await fs.stat(p);
-      if (stat.isDirectory()) {
-        const entries = await fs.readdir(p, { withFileTypes: true });
-        const dirPdfs = entries
-          .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.pdf'))
-          .map((e) => path.join(p, e.name))
-          .sort((a, b) => a.localeCompare(b));
-        pdfs.push(...dirPdfs);
-      } else if (stat.isFile() && p.toLowerCase().endsWith('.pdf')) {
-        pdfs.push(p);
-      } else {
-        console.log(`  [ignorado] Não é PDF: ${p}`);
-      }
-    } catch {
-      console.log(`  [erro] Caminho não encontrado: ${p}`);
-    }
-  }
-  return [...new Set(pdfs)];
-}
-
-function formatTrayLabel(t: InputTrayInfo): string {
-  const size =
-    t.TargetPaperSize === 'Custom'
-      ? `${Math.round(t.CustomTargetPaperSizeWidth / 1000)}x${Math.round(t.CustomTargetPaperSizeHeight / 1000)}mm`
-      : t.TargetPaperSize;
-  const profile = t.MainPaperProfileName || `${t.MediaTypeAuto} ${t.MediaWeightAuto}`;
-  return `${t.trayId.padEnd(6)} | ${profile.padEnd(20)} | ${size.padEnd(11)} | ${t.paperAmount}%`;
-}
-
-async function askYesNo(
-  rl: readline.Interface,
-  question: string,
-  defaultYes: boolean,
-): Promise<boolean> {
-  const hint = defaultYes ? '[S/n]' : '[s/N]';
-  const ans = (await rl.question(`${question} ${hint}: `)).trim().toLowerCase();
-  if (!ans) return defaultYes;
-  return ans === 's' || ans === 'sim' || ans === 'y' || ans === 'yes';
-}
-
-async function askTrayChoice(
-  rl: readline.Interface,
-  trays: InputTrayInfo[],
-  suggested: InputTrayInfo | null,
-): Promise<InputTrayInfo | null> {
-  console.log('\nEscolha a bandeja:');
-  trays.forEach((t, idx) => {
-    const mark = suggested?.trayId === t.trayId ? ' (sugerida)' : '';
-    console.log(`  [${idx + 1}] ${formatTrayLabel(t)}${mark}`);
-  });
-  const defaultIdx = suggested ? trays.findIndex((t) => t.trayId === suggested.trayId) + 1 : 1;
-  const ans = (await rl.question(`Número da bandeja [${defaultIdx}]: `)).trim();
-  const chosen = ans ? Number(ans) : defaultIdx;
-  if (Number.isInteger(chosen) && chosen >= 1 && chosen <= trays.length) {
-    return trays[chosen - 1];
-  }
-  return suggested ?? trays[0] ?? null;
-}
-
-async function askProfileChoice(
-  rl: readline.Interface,
-  profiles: PaperProfileInfo[],
-  suggested: PaperProfileInfo | null,
-): Promise<PaperProfileInfo | null> {
-  const localProfiles = profiles.filter((p) => p.MainPaperProfileIndex < 100);
-  const list = localProfiles.length > 0 ? localProfiles : profiles.slice(0, 12);
-
-  console.log('\nEscolha o perfil de papel:');
-  console.log('  [0] Usar o perfil já configurado na bandeja');
-  list.forEach((p, idx) => {
-    const mark = suggested?.MainPaperProfileIndex === p.MainPaperProfileIndex ? ' (sugerido)' : '';
-    console.log(`  [${idx + 1}] ${p.MainPaperProfileName} (${p.MediaTypeAuto})${mark}`);
-  });
-
-  const defaultIdx = suggested
-    ? Math.max(0, list.findIndex((p) => p.MainPaperProfileIndex === suggested.MainPaperProfileIndex) + 1)
-    : 0;
-  const ans = (await rl.question(`Número do perfil [${defaultIdx}]: `)).trim();
-  const chosen = ans === '' ? defaultIdx : Number(ans);
-  if (chosen === 0) return null;
-  if (Number.isInteger(chosen) && chosen >= 1 && chosen <= list.length) {
-    return list[chosen - 1];
-  }
-  return suggested;
-}
-
-async function buildChoiceInteractively(
-  rl: readline.Interface,
-  sampleFile: string,
-  trays: InputTrayInfo[],
-  profiles: PaperProfileInfo[],
-): Promise<JobConfigChoice> {
-  const hints = parseJobFileName(sampleFile, profiles, trays);
-  const defaultTray = hints.matchedTray ?? trays[0] ?? null;
-  const defaultProfile =
-    hints.matchedProfile ??
-    profiles.find((p) => p.MainPaperProfileIndex === defaultTray?.MainPaperProfileIndex) ??
-    null;
-  const defaultDuplex: '4x4' | '4x0' = hints.duplex ?? '4x0';
-
-  console.log('\n-------------------------------------------------------');
-  console.log(`Arquivo: ${path.basename(sampleFile)}`);
-  console.log(
-    `Sugestão: Bandeja=${defaultTray?.trayId ?? '?'} | Papel=${defaultProfile?.MainPaperProfileName ?? 'da bandeja'} | Lados=${defaultDuplex}`,
-  );
-
-  if (hints.matchedProfile && !hints.matchedTray) {
-    console.log(
-      `[AVISO] Papel "${hints.matchedProfile.MainPaperProfileName}" não está carregado em nenhuma bandeja agora.`,
-    );
-  }
-
-  const acceptSuggested = await askYesNo(rl, 'Aceitar bandeja, papel e lados sugeridos?', true);
-
-  let tray: InputTrayInfo | null = defaultTray;
-  let profile: PaperProfileInfo | null = defaultProfile;
-  let duplex: '4x4' | '4x0' = defaultDuplex;
-  let binding: 'Left' | 'Right' | 'Top' = duplex === '4x4' ? 'Right' : 'Top';
-  let colorMode: 'Auto' | 'Color' | 'Grayscale' = 'Auto';
-  let faceUp = true;
-  let layout: 'None' | 'Booklet' | 'NUp' = 'None';
-  let orientation: 'Port' | 'Land' = 'Port';
-
-  if (!acceptSuggested) {
-    tray = await askTrayChoice(rl, trays, defaultTray);
-    const trayProf =
-      profiles.find((p) => p.MainPaperProfileIndex === tray?.MainPaperProfileIndex) ?? defaultProfile;
-    profile = await askProfileChoice(rl, profiles, trayProf);
-    const isDuplex = await askYesNo(rl, 'Imprimir frente e verso (4x4)?', defaultDuplex === '4x4');
-    duplex = isDuplex ? '4x4' : '4x0';
-    if (isDuplex) {
-      const rightBind = await askYesNo(rl, 'Virar pela borda direita (Right Bind)? (Não = Top)', true);
-      binding = rightBind ? 'Right' : 'Top';
-    } else {
-      binding = 'Top';
-    }
-    const isColor = await askYesNo(rl, 'Impressão colorida?', true);
-    colorMode = isColor ? 'Auto' : 'Grayscale';
-
-    faceUp = await askYesNo(rl, 'Finishing Face Up (face para cima)?', true);
-
-    const layoutAns = (
-      await rl.question('Layout ([1] Normal / [2] Booklet / [3] N-Up) [1]: ')
-    ).trim();
-    if (layoutAns === '2') layout = 'Booklet';
-    else if (layoutAns === '3') layout = 'NUp';
-
-    const orientAns = (
-      await rl.question('Orientação ([1] Retrato / [2] Paisagem) [1]: ')
-    ).trim();
-    if (orientAns === '2') orientation = 'Land';
-  } else {
-    faceUp = await askYesNo(rl, 'Finishing Face Up (face para cima)?', true);
-  }
-
-  const copiesRaw = (await rl.question('Quantidade de cópias [1]: ')).trim();
-  const copies = copiesRaw ? Math.max(1, Number(copiesRaw) || 1) : 1;
-  const printNow = await askYesNo(rl, 'Imprimir AGORA (não = deixar configurado no Hold)?', false);
-
-  return { tray, profile, duplex, binding, copies, colorMode, faceUp, layout, orientation, printNow };
 }
 
 function buildChoiceFromScript(

@@ -1,11 +1,19 @@
 import fs from 'node:fs/promises';
 import { watch as fsWatch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
 import {
   KonicaFcgiClient,
   type InputTrayInfo,
   type PaperProfileInfo,
 } from './fcgi-client.js';
+import {
+  buildChoiceInteractively,
+  parseDroppedPaths,
+  resolvePdfFiles,
+} from './interactive.js';
+import { parseJobFileName } from './name-parser.js';
 import { buildConfiguredJobData } from './presets.js';
 import {
   bootstrapWorkspace,
@@ -23,6 +31,7 @@ interface AgentState {
   sentCount: number;
   errorCount: number;
   logs: string[];
+  interactiveActive: boolean;
 }
 
 function formatTime(): string {
@@ -58,7 +67,7 @@ async function waitForStableFile(filePath: string): Promise<boolean> {
   return prevSize > 0;
 }
 
-async function moveFileSafe(src: string, destDir: string, fileName: string): Promise<string> {
+async function uniqueTargetPath(destDir: string, fileName: string): Promise<string> {
   await fs.mkdir(destDir, { recursive: true });
   let target = path.join(destDir, fileName);
   try {
@@ -69,11 +78,23 @@ async function moveFileSafe(src: string, destDir: string, fileName: string): Pro
   } catch {
     // destino ainda não existe
   }
+  return target;
+}
+
+async function moveFileSafe(src: string, destDir: string, fileName: string): Promise<string> {
+  const target = await uniqueTargetPath(destDir, fileName);
   await fs.rename(src, target);
   return target;
 }
 
+async function copyFileSafe(src: string, destDir: string, fileName: string): Promise<string> {
+  const target = await uniqueTargetPath(destDir, fileName);
+  await fs.copyFile(src, target);
+  return target;
+}
+
 function renderDashboard(ws: BootstrappedWorkspace, state: AgentState): void {
+  if (state.interactiveActive) return;
   if (process.stdout.isTTY) {
     process.stdout.write('\x1Bc');
   }
@@ -97,16 +118,18 @@ function renderDashboard(ws: BootstrappedWorkspace, state: AgentState): void {
     console.log(`   - ${f.folder.padEnd(28)} -> ${f.tray} | ${profile} | ${f.duplex} | ${action}`);
   }
   console.log('----------------------------------------------------------------------');
-  console.log('  Atalhos: [P] Imprimir todos em Hold   [R] Atualizar   [Q] Sair');
+  console.log('  Comandos: [P]+Enter Imprimir Hold | [R]+Enter Atualizar | [Q]+Enter Sair');
+  console.log('  Ou arraste 1+ PDF(s) aqui e aperte Enter para enviar direto pelo terminal.');
   console.log('----------------------------------------------------------------------');
   console.log('  Últimos eventos:');
   if (state.logs.length === 0) {
-    console.log('   (aguardando PDFs em qualquer subpasta...)');
+    console.log('   (aguardando PDFs nas pastas ou arrastados no terminal...)');
   } else {
     for (const line of state.logs) {
       console.log(`   ${line}`);
     }
   }
+  process.stdout.write('\n> ');
 }
 
 async function refreshMachineState(client: KonicaFcgiClient, state: AgentState): Promise<void> {
@@ -180,6 +203,66 @@ async function processFolderPdf(
   }
 }
 
+async function handleTerminalDroppedFiles(
+  rl: readline.Interface,
+  client: KonicaFcgiClient,
+  ws: BootstrappedWorkspace,
+  state: AgentState,
+  rawLine: string,
+  triggerScan: () => Promise<void>,
+): Promise<void> {
+  const rawPaths = parseDroppedPaths(rawLine);
+  const files = await resolvePdfFiles(rawPaths);
+  if (files.length === 0) {
+    pushLog(state, 'Nenhum PDF válido encontrado no caminho informado.');
+    return;
+  }
+
+  let copiedToHotfolder = false;
+  for (const file of files) {
+    const fileName = path.basename(file);
+    const hints = parseJobFileName(file, state.profiles, state.trays);
+
+    // Se identificou papel pelo nome, copia para a pasta Auto correspondente e deixa o hotfolder processar
+    if (hints.matchedProfile) {
+      const targetFolder = hints.printOverride ? '00-MBT-Auto-Imprimir' : '00-MBT-Auto-Hold';
+      await copyFileSafe(file, path.join(ws.hotfolderDir, targetFolder), fileName);
+      pushLog(state, `📥 "${fileName}" copiado para ${targetFolder}.`);
+      copiedToHotfolder = true;
+      continue;
+    }
+
+    // Sem parâmetros obrigatórios (ex.: papel não identificado no nome): configura no terminal
+    state.interactiveActive = true;
+    try {
+      console.log(`\n[Configuração manual] "${fileName}" não identificou o papel pelo nome.`);
+      const choice = await buildChoiceInteractively(rl, file, state.trays, state.profiles);
+      console.log(`Enviando "${fileName}"...`);
+      const jobId = await client.submitPdf(file, undefined, false, fileName);
+      const details = await client.getJobDetails(jobId);
+      await client.lockJobs([jobId]);
+      const updated = buildConfiguredJobData(details, choice);
+      await client.setJobDetailsAndUnlock([jobId], updated, { print: choice.printNow });
+      await copyFileSafe(file, path.join(ws.sentDir, getDateFolderName()), fileName);
+      state.sentCount += 1;
+      pushLog(
+        state,
+        `✔ OK #${jobId} "${fileName}" -> ${choice.tray?.trayId ?? 'MBT'} | ${choice.duplex} | ${choice.copies}x | ${choice.printNow ? 'IMPRIMINDO' : 'HOLD'}`,
+      );
+    } catch (err) {
+      state.errorCount += 1;
+      const msg = err instanceof Error ? err.message : String(err);
+      pushLog(state, `✖ ERRO "${fileName}": ${msg}`);
+    } finally {
+      state.interactiveActive = false;
+    }
+  }
+
+  if (copiedToHotfolder) {
+    await triggerScan();
+  }
+}
+
 export async function runAgentMode(baseDir: string, userOverride?: string): Promise<void> {
   const ws = await bootstrapWorkspace(baseDir);
   const user = userOverride || process.env.KONICA_USER || ws.presets.user || 'automation pro';
@@ -197,6 +280,7 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
     sentCount: 0,
     errorCount: 0,
     logs: [],
+    interactiveActive: false,
   };
 
   await refreshMachineState(client, state);
@@ -208,11 +292,11 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
   const watchers: FSWatcher[] = [];
 
   const scanAllFolders = async () => {
-    if (busy || stopped) return;
+    if (busy || stopped || state.interactiveActive) return;
     busy = true;
     try {
       for (const preset of ws.presets.folders) {
-        if (stopped) break;
+        if (stopped || state.interactiveActive) break;
         const dirPath = path.join(ws.hotfolderDir, preset.folder);
         const entries = await fs.readdir(dirPath, { withFileTypes: true }).catch(() => []);
         const pdfs = entries
@@ -221,7 +305,7 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
           .sort((a, b) => a.localeCompare(b));
 
         for (const pdf of pdfs) {
-          if (stopped) break;
+          if (stopped || state.interactiveActive) break;
           const stable = await waitForStableFile(pdf);
           if (!stable) continue;
           await processFolderPdf(client, ws, preset, pdf, state);
@@ -248,68 +332,81 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
 
   await scanAllFolders();
 
-  await new Promise<void>((resolve) => {
-    const cleanup = () => {
-      if (stopped) return;
-      stopped = true;
-      clearInterval(pollTimer);
-      clearInterval(statusTimer);
-      for (const w of watchers) w.close();
-      if (process.stdin.isTTY) {
-        process.stdin.setRawMode(false);
-        process.stdin.pause();
+  const rl = readline.createInterface({ input, output });
+
+  const pollTimer = setInterval(() => {
+    void scanAllFolders();
+  }, 1000);
+
+  const statusTimer = setInterval(async () => {
+    if (busy || stopped || state.interactiveActive) return;
+    await refreshMachineState(client, state).catch(() => {});
+    renderDashboard(ws, state);
+  }, 10_000);
+
+  const cleanup = () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(pollTimer);
+    clearInterval(statusTimer);
+    for (const w of watchers) w.close();
+    rl.close();
+    console.log('\nKonica Agent encerrado.');
+  };
+
+  process.on('SIGINT', cleanup);
+
+  try {
+    while (!stopped) {
+      let line: string;
+      try {
+        line = await rl.question('');
+      } catch {
+        break;
       }
-      process.off('SIGINT', cleanup);
-      console.log('\nKonica Agent encerrado.');
-      resolve();
-    };
+      if (stopped) break;
 
-    process.on('SIGINT', cleanup);
+      const cmd = line.trim().toLowerCase();
+      if (!cmd) {
+        renderDashboard(ws, state);
+        continue;
+      }
+      if (cmd === 'q') {
+        cleanup();
+        break;
+      }
+      if (cmd === 'r') {
+        await refreshMachineState(client, state).catch(() => {});
+        pushLog(state, 'Status atualizado.');
+        renderDashboard(ws, state);
+        continue;
+      }
+      if (cmd === 'p') {
+        try {
+          const holdJobs = await client.getHoldJobs();
+          const mine = holdJobs.filter(
+            (j) => !j.userName || j.userName.toLowerCase() === state.user.toLowerCase(),
+          );
+          if (mine.length === 0) {
+            pushLog(state, 'Nenhum job seu na fila Hold para imprimir.');
+          } else {
+            await client.printHoldJobs(mine.map((j) => j.jobId));
+            pushLog(state, `✔ Disparada impressão em lote de ${mine.length} job(s) da fila Hold.`);
+          }
+          await refreshMachineState(client, state).catch(() => {});
+        } catch (err) {
+          pushLog(state, `✖ Falha ao imprimir lote: ${err instanceof Error ? err.message : err}`);
+        }
+        renderDashboard(ws, state);
+        continue;
+      }
 
-    const pollTimer = setInterval(() => {
-      void scanAllFolders();
-    }, 1000);
-
-    const statusTimer = setInterval(async () => {
-      if (busy || stopped) return;
+      await handleTerminalDroppedFiles(rl, client, ws, state, line, scanAllFolders);
       await refreshMachineState(client, state).catch(() => {});
       renderDashboard(ws, state);
-    }, 10_000);
-
-    if (process.stdin.isTTY) {
-      process.stdin.setRawMode(true);
-      process.stdin.resume();
-      process.stdin.on('data', async (chunk: Buffer) => {
-        const key = chunk.toString('utf8').toLowerCase();
-        if (key === 'q' || key === '\u0003') {
-          cleanup();
-          return;
-        }
-        if (key === 'r') {
-          await refreshMachineState(client, state).catch(() => {});
-          pushLog(state, 'Status atualizado.');
-          renderDashboard(ws, state);
-          return;
-        }
-        if (key === 'p') {
-          try {
-            const holdJobs = await client.getHoldJobs();
-            const mine = holdJobs.filter(
-              (j) => !j.userName || j.userName.toLowerCase() === state.user.toLowerCase(),
-            );
-            if (mine.length === 0) {
-              pushLog(state, 'Nenhum job seu na fila Hold para imprimir.');
-            } else {
-              await client.printHoldJobs(mine.map((j) => j.jobId));
-              pushLog(state, `✔ Disparada impressão em lote de ${mine.length} job(s) da fila Hold.`);
-            }
-            await refreshMachineState(client, state).catch(() => {});
-          } catch (err) {
-            pushLog(state, `✖ Falha ao imprimir lote: ${err instanceof Error ? err.message : err}`);
-          }
-          renderDashboard(ws, state);
-        }
-      });
     }
-  });
+  } finally {
+    process.off('SIGINT', cleanup);
+    cleanup();
+  }
 }
