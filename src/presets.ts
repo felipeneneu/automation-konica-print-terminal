@@ -65,13 +65,15 @@ export function buildConfiguredJobData(
     pf.Duplex = 'False';
   }
 
-  // Bandeja selecionada
+  // Bandeja selecionada (preserva o tamanho real do PDF se já definido no job)
   if (choice.tray) {
     pf.InputSlot = choice.tray.trayId;
-    pf.TargetPaperSize = choice.tray.TargetPaperSize;
-    if (choice.tray.TargetPaperSize === 'Custom') {
-      pf.CustomTargetPaperSizeWidth = choice.tray.CustomTargetPaperSizeWidth;
-      pf.CustomTargetPaperSizeHeight = choice.tray.CustomTargetPaperSizeHeight;
+    if (!pf.TargetPaperSize || pf.TargetPaperSize === 'NoSet') {
+      pf.TargetPaperSize = choice.tray.TargetPaperSize;
+      if (choice.tray.TargetPaperSize === 'Custom') {
+        pf.CustomTargetPaperSizeWidth = choice.tray.CustomTargetPaperSizeWidth;
+        pf.CustomTargetPaperSizeHeight = choice.tray.CustomTargetPaperSizeHeight;
+      }
     }
     if (choice.tray.FeedDir && choice.tray.FeedDir !== 'Auto') {
       pf.FeedDir = choice.tray.FeedDir;

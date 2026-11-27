@@ -6,7 +6,7 @@ import type { JobConfigChoice } from './presets.js';
 
 export interface FolderPreset {
   folder: string;
-  mode: 'auto' | 'fixed';
+  mode: 'auto' | 'fixed' | 'profile';
   tray: string;
   paperProfile?: string | number;
   duplex: '4x4' | '4x0';
@@ -245,12 +245,14 @@ export function resolveFolderJobChoice(
     null;
 
   const profile =
-    preset.mode === 'fixed'
+    preset.mode === 'fixed' || preset.mode === 'profile'
       ? (findProfileByPreset(preset.paperProfile, profiles) ?? hints.matchedProfile)
       : (hints.matchedProfile ?? findProfileByPreset(preset.paperProfile, profiles));
 
   const duplex =
-    preset.mode === 'auto' ? (hints.duplex ?? preset.duplex) : preset.duplex;
+    preset.mode === 'auto' || preset.mode === 'profile'
+      ? (hints.duplex ?? preset.duplex)
+      : preset.duplex;
 
   const defaultBinding: 'Left' | 'Right' | 'Top' = duplex === '4x4' ? 'Right' : 'Top';
 
@@ -260,7 +262,9 @@ export function resolveFolderJobChoice(
     duplex,
     binding:
       hints.binding ??
-      (preset.mode === 'auto' ? defaultBinding : (preset.binding ?? defaultBinding)),
+      (preset.mode === 'auto' || preset.mode === 'profile'
+        ? defaultBinding
+        : (preset.binding ?? defaultBinding)),
     copies: hints.copies ?? preset.copies ?? 1,
     colorMode: hints.colorMode ?? preset.colorMode,
     faceUp: hints.faceUp ?? preset.faceUp,
@@ -276,4 +280,97 @@ export function resolveFolderJobChoice(
   }
 
   return { choice, trayMismatchWarning };
+}
+
+export function sanitizeFolderName(name: string): string {
+  return name.replace(/[<>:"/\\|?*]+/g, '-').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Garante uma pasta MBT-<Perfil> para cada perfil cadastrado na Konica.
+ */
+export async function syncProfileFolders(
+  ws: BootstrappedWorkspace,
+  profiles: PaperProfileInfo[],
+): Promise<FolderPreset[]> {
+  const existingFolders = new Set(ws.presets.folders.map((f) => f.folder.toLowerCase()));
+  const existingProfiles = new Set(
+    ws.presets.folders
+      .filter((f) => f.paperProfile !== undefined)
+      .map((f) => normalizeText(String(f.paperProfile))),
+  );
+
+  const synced = [...ws.presets.folders];
+  for (const prof of profiles) {
+    const rawName = prof.MainPaperProfileName?.trim();
+    if (!rawName) continue;
+
+    const normName = normalizeText(rawName);
+    const folderName = `MBT-${sanitizeFolderName(rawName)}`;
+    if (existingFolders.has(folderName.toLowerCase()) || existingProfiles.has(normName)) {
+      continue;
+    }
+
+    const preset: FolderPreset = {
+      folder: folderName,
+      mode: 'profile',
+      tray: 'MBT',
+      paperProfile: rawName,
+      duplex: '4x0',
+      copies: 1,
+      colorMode: 'Auto',
+      faceUp: true,
+      layout: 'None',
+      orientation: 'Port',
+      print: false,
+    };
+
+    await fs.mkdir(path.join(ws.hotfolderDir, folderName), { recursive: true });
+    synced.push(preset);
+    existingFolders.add(folderName.toLowerCase());
+    existingProfiles.add(normName);
+  }
+
+  return synced;
+}
+
+/**
+ * Limpa arquivos de _erro, _enviados ou PDFs pendentes nas pastas do hotfolder.
+ */
+export async function clearHotfolderArea(
+  ws: BootstrappedWorkspace,
+  folders: FolderPreset[],
+  target: 'errors' | 'sent' | 'pending',
+): Promise<number> {
+  let removed = 0;
+
+  if (target === 'errors') {
+    const entries = await fs.readdir(ws.errorDir, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      await fs.rm(path.join(ws.errorDir, e.name), { recursive: true, force: true });
+      removed += 1;
+    }
+    return removed;
+  }
+
+  if (target === 'sent') {
+    const entries = await fs.readdir(ws.sentDir, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      await fs.rm(path.join(ws.sentDir, e.name), { recursive: true, force: true });
+      removed += 1;
+    }
+    return removed;
+  }
+
+  for (const f of folders) {
+    const dirPath = path.join(ws.hotfolderDir, f.folder);
+    const entries = await fs.readdir(dirPath, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      if (e.isFile() && (e.name.toLowerCase().endsWith('.pdf') || e.name.toLowerCase().endsWith('.processing'))) {
+        await fs.rm(path.join(dirPath, e.name), { force: true });
+        removed += 1;
+      }
+    }
+  }
+  return removed;
 }

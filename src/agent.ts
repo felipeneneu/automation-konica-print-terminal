@@ -17,7 +17,9 @@ import { parseJobFileName } from './name-parser.js';
 import { buildConfiguredJobData } from './presets.js';
 import {
   bootstrapWorkspace,
+  clearHotfolderArea,
   resolveFolderJobChoice,
+  syncProfileFolders,
   type BootstrappedWorkspace,
   type FolderPreset,
 } from './workspace.js';
@@ -27,11 +29,26 @@ interface AgentState {
   user: string;
   trays: InputTrayInfo[];
   profiles: PaperProfileInfo[];
+  activeFolders: FolderPreset[];
   holdCount: number;
   sentCount: number;
   errorCount: number;
   logs: string[];
   interactiveActive: boolean;
+}
+
+function getGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Bom dia';
+  if (hour < 18) return 'Boa tarde';
+  return 'Boa noite';
+}
+
+function setWindowTitle(title: string): void {
+  process.title = title;
+  if (process.stdout.isTTY) {
+    process.stdout.write(`\x1b]0;${title}\x07`);
+  }
 }
 
 function formatTime(): string {
@@ -104,7 +121,8 @@ function renderDashboard(ws: BootstrappedWorkspace, state: AgentState): void {
     : 'Nenhuma bandeja lida';
 
   console.log('======================================================================');
-  console.log(`  KONICA AGENT  |  ${state.deviceName}  |  Usuário: ${state.user}`);
+  console.log(`  ${getGreeting()}! Bem-vindo ao Automation Pro Konica`);
+  console.log(`  Impressora: ${state.deviceName}  |  Usuário: ${state.user}`);
   console.log('======================================================================');
   console.log(`  Bypass/Bandeja : ${mbtLabel}`);
   console.log(`  Perfis Konica  : ${state.profiles.length} perfil(is) carregado(s)`);
@@ -112,14 +130,14 @@ function renderDashboard(ws: BootstrappedWorkspace, state: AgentState): void {
   console.log(`  Sessão atual   : ${state.sentCount} enviado(s) | ${state.errorCount} erro(s)`);
   console.log(`  Hotfolder raiz : ${ws.hotfolderDir}`);
   console.log('----------------------------------------------------------------------');
-  console.log('  Pastas ativas:');
-  for (const f of ws.presets.folders) {
+  console.log(`  Pastas ativas (${state.activeFolders.length}):`);
+  for (const f of state.activeFolders) {
     const action = f.print ? 'IMPRIMIR DIRETO' : 'HOLD';
     const profile = f.mode === 'auto' ? 'Auto (nome)' : String(f.paperProfile ?? '-');
     console.log(`   - ${f.folder.padEnd(28)} -> ${f.tray} | ${profile} | ${f.duplex} | ${action}`);
   }
   console.log('----------------------------------------------------------------------');
-  console.log('  Comandos: [P]+Enter Imprimir Hold | [R]+Enter Atualizar | [Q]+Enter Sair');
+  console.log('  [P]+Enter Imprimir Hold | [R]+Enter Atualizar | [L]+Enter Limpar | [Q]+Enter Sair');
   console.log('  Ou arraste 1+ PDF(s) aqui e aperte Enter para enviar direto pelo terminal.');
   console.log('----------------------------------------------------------------------');
   console.log('  Últimos eventos:');
@@ -133,7 +151,11 @@ function renderDashboard(ws: BootstrappedWorkspace, state: AgentState): void {
   process.stdout.write('\n> ');
 }
 
-async function refreshMachineState(client: KonicaFcgiClient, state: AgentState): Promise<void> {
+async function refreshMachineState(
+  client: KonicaFcgiClient,
+  ws: BootstrappedWorkspace,
+  state: AgentState,
+): Promise<void> {
   const [{ deviceName, trays }, profiles, holdJobs] = await Promise.all([
     client.getDeviceTrays(),
     client.getPaperProfiles(),
@@ -142,6 +164,7 @@ async function refreshMachineState(client: KonicaFcgiClient, state: AgentState):
   state.deviceName = deviceName;
   state.trays = trays;
   state.profiles = profiles;
+  state.activeFolders = await syncProfileFolders(ws, profiles);
   state.holdCount = holdJobs.filter(
     (j) => !j.userName || j.userName.toLowerCase() === state.user.toLowerCase(),
   ).length;
@@ -166,7 +189,7 @@ async function processFolderPdf(
 
   try {
     // Atualiza bandejas e perfis da Konica antes de resolver para pegar perfis recém-criados
-    await refreshMachineState(client, state).catch(() => {});
+    await refreshMachineState(client, ws, state).catch(() => {});
 
     const { choice, trayMismatchWarning } = resolveFolderJobChoice(
       fileName,
@@ -223,7 +246,7 @@ async function handleTerminalDroppedFiles(
   }
 
   // Atualiza perfis antes de analisar arquivos arrastados no terminal
-  await refreshMachineState(client, state).catch(() => {});
+  await refreshMachineState(client, ws, state).catch(() => {});
 
   let copiedToHotfolder = false;
   for (const file of files) {
@@ -271,11 +294,12 @@ async function handleTerminalDroppedFiles(
 }
 
 export async function runAgentMode(baseDir: string, userOverride?: string): Promise<void> {
+  setWindowTitle('Automation Pro Konica');
   const ws = await bootstrapWorkspace(baseDir);
   const user = userOverride || process.env.KONICA_USER || ws.presets.user || 'automation pro';
 
   const client = new KonicaFcgiClient();
-  console.log(`Conectando na Konica (${client.baseUrl}) como "${user}"...`);
+  console.log(`${getGreeting()}! Conectando na Konica (${client.baseUrl}) como "${user}"...`);
   await client.login(user);
 
   const state: AgentState = {
@@ -283,6 +307,7 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
     user,
     trays: [],
     profiles: [],
+    activeFolders: ws.presets.folders,
     holdCount: 0,
     sentCount: 0,
     errorCount: 0,
@@ -290,19 +315,35 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
     interactiveActive: false,
   };
 
-  await refreshMachineState(client, state);
-  pushLog(state, 'Agente iniciado e monitorando todas as pastas.');
+  await refreshMachineState(client, ws, state);
+  pushLog(state, `${getGreeting()}! Agente iniciado e monitorando ${state.activeFolders.length} pastas.`);
   renderDashboard(ws, state);
 
   let busy = false;
   let stopped = false;
-  const watchers: FSWatcher[] = [];
+  const watchers = new Map<string, FSWatcher>();
+
+  const ensureWatchers = () => {
+    for (const preset of state.activeFolders) {
+      const dirPath = path.join(ws.hotfolderDir, preset.folder);
+      if (watchers.has(dirPath)) continue;
+      try {
+        const watcher = fsWatch(dirPath, () => {
+          void scanAllFolders();
+        });
+        watchers.set(dirPath, watcher);
+      } catch {
+        // fallback polling de 1s continua ativo
+      }
+    }
+  };
 
   const scanAllFolders = async () => {
     if (busy || stopped || state.interactiveActive) return;
     busy = true;
     try {
-      for (const preset of ws.presets.folders) {
+      ensureWatchers();
+      for (const preset of state.activeFolders) {
         if (stopped || state.interactiveActive) break;
         const dirPath = path.join(ws.hotfolderDir, preset.folder);
         const entries = await fs.readdir(dirPath, { withFileTypes: true }).catch(() => []);
@@ -316,7 +357,7 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
           const stable = await waitForStableFile(pdf);
           if (!stable) continue;
           await processFolderPdf(client, ws, preset, pdf, state);
-          await refreshMachineState(client, state).catch(() => {});
+          await refreshMachineState(client, ws, state).catch(() => {});
           renderDashboard(ws, state);
         }
       }
@@ -325,18 +366,7 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
     }
   };
 
-  for (const preset of ws.presets.folders) {
-    const dirPath = path.join(ws.hotfolderDir, preset.folder);
-    try {
-      const watcher = fsWatch(dirPath, () => {
-        void scanAllFolders();
-      });
-      watchers.push(watcher);
-    } catch {
-      // fallback polling de 1s continua ativo
-    }
-  }
-
+  ensureWatchers();
   await scanAllFolders();
 
   const rl = readline.createInterface({ input, output });
@@ -347,7 +377,7 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
 
   const statusTimer = setInterval(async () => {
     if (busy || stopped || state.interactiveActive) return;
-    await refreshMachineState(client, state).catch(() => {});
+    await refreshMachineState(client, ws, state).catch(() => {});
     renderDashboard(ws, state);
   }, 10_000);
 
@@ -356,9 +386,10 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
     stopped = true;
     clearInterval(pollTimer);
     clearInterval(statusTimer);
-    for (const w of watchers) w.close();
+    for (const w of watchers.values()) w.close();
+    watchers.clear();
     rl.close();
-    console.log('\nKonica Agent encerrado.');
+    console.log('\nAutomation Pro Konica encerrado.');
   };
 
   process.on('SIGINT', cleanup);
@@ -383,8 +414,39 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
         break;
       }
       if (cmd === 'r') {
-        await refreshMachineState(client, state).catch(() => {});
-        pushLog(state, 'Status atualizado.');
+        await refreshMachineState(client, ws, state).catch(() => {});
+        ensureWatchers();
+        pushLog(state, 'Status e perfis atualizados.');
+        renderDashboard(ws, state);
+        continue;
+      }
+      if (cmd === 'l') {
+        state.interactiveActive = true;
+        try {
+          console.log('\nLimpar pastas:');
+          console.log('  [1] Limpar _erro');
+          console.log('  [2] Limpar _enviados');
+          console.log('  [3] Limpar PDFs pendentes nas pastas do hotfolder');
+          console.log('  [4] Limpar _erro + _enviados');
+          console.log('  [0] Cancelar');
+          const opt = (await rl.question('Escolha [0]: ')).trim();
+          if (opt === '1') {
+            const n = await clearHotfolderArea(ws, state.activeFolders, 'errors');
+            pushLog(state, `🧹 _erro limpo (${n} item(ns) removido(s)).`);
+          } else if (opt === '2') {
+            const n = await clearHotfolderArea(ws, state.activeFolders, 'sent');
+            pushLog(state, `🧹 _enviados limpo (${n} item(ns) removido(s)).`);
+          } else if (opt === '3') {
+            const n = await clearHotfolderArea(ws, state.activeFolders, 'pending');
+            pushLog(state, `🧹 Hotfolder pendente limpo (${n} PDF(s) removido(s)).`);
+          } else if (opt === '4') {
+            const nErr = await clearHotfolderArea(ws, state.activeFolders, 'errors');
+            const nSent = await clearHotfolderArea(ws, state.activeFolders, 'sent');
+            pushLog(state, `🧹 _erro (${nErr}) e _enviados (${nSent}) limpos.`);
+          }
+        } finally {
+          state.interactiveActive = false;
+        }
         renderDashboard(ws, state);
         continue;
       }
@@ -400,7 +462,7 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
             await client.printHoldJobs(mine.map((j) => j.jobId));
             pushLog(state, `✔ Disparada impressão em lote de ${mine.length} job(s) da fila Hold.`);
           }
-          await refreshMachineState(client, state).catch(() => {});
+          await refreshMachineState(client, ws, state).catch(() => {});
         } catch (err) {
           pushLog(state, `✖ Falha ao imprimir lote: ${err instanceof Error ? err.message : err}`);
         }
@@ -409,7 +471,7 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
       }
 
       await handleTerminalDroppedFiles(rl, client, ws, state, line, scanAllFolders);
-      await refreshMachineState(client, state).catch(() => {});
+      await refreshMachineState(client, ws, state).catch(() => {});
       renderDashboard(ws, state);
     }
   } finally {

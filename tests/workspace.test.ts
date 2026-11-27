@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { InputTrayInfo, PaperProfileInfo } from '../src/fcgi-client.js';
 import {
   bootstrapWorkspace,
+  clearHotfolderArea,
   resolveFolderJobChoice,
+  syncProfileFolders,
   type FolderPreset,
 } from '../src/workspace.js';
 
@@ -176,5 +178,43 @@ describe('workspace bootstrap & preset resolution', () => {
     const duplex = resolveFolderJobChoice('31783 - Cartao - 4x4 - couche 250g.pdf', autoPreset, MOCK_TRAYS, MOCK_PROFILES);
     expect(duplex.choice.duplex).toBe('4x4');
     expect(duplex.choice.binding).toBe('Right');
+  });
+
+  it('sincroniza pastas MBT-<Perfil> para todos os perfis da Konica e limpa erros/hotfolder', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'konica-sync-'));
+    tempDirs.push(tmp);
+
+    const ws = await bootstrapWorkspace(tmp);
+    const extraProfiles: PaperProfileInfo[] = [
+      ...MOCK_PROFILES,
+      {
+        MainPaperProfileIndex: 4,
+        MainPaperProfileName: 'Sulfite 90G',
+        TargetPaperSize: 'A4',
+        CustomTargetPaperSizeWidth: 0,
+        CustomTargetPaperSizeHeight: 0,
+        FeedDir: 'Auto',
+        MediaTypeAuto: 'Plain',
+        MediaWeightAuto: 'Normal',
+      },
+    ];
+
+    const allFolders = await syncProfileFolders(ws, extraProfiles);
+    const sulfiteFolder = allFolders.find((f) => f.folder === 'MBT-Sulfite 90G');
+    expect(sulfiteFolder).toBeDefined();
+    expect(sulfiteFolder?.mode).toBe('profile');
+    expect((await fs.stat(path.join(ws.hotfolderDir, 'MBT-Sulfite 90G'))).isDirectory()).toBe(true);
+
+    // Em modo profile, 4x4 no nome vira duplex + Right bind
+    const resolved = resolveFolderJobChoice('contrato - 4x4.pdf', sulfiteFolder!, MOCK_TRAYS, extraProfiles);
+    expect(resolved.choice.profile?.MainPaperProfileName).toBe('Sulfite 90G');
+    expect(resolved.choice.duplex).toBe('4x4');
+    expect(resolved.choice.binding).toBe('Right');
+
+    // Limpeza de _erro e pendentes
+    await fs.writeFile(path.join(ws.errorDir, 'falha.pdf'), 'x', 'utf8');
+    await fs.writeFile(path.join(ws.hotfolderDir, 'MBT-Sulfite 90G', 'pendente.pdf'), 'x', 'utf8');
+    expect(await clearHotfolderArea(ws, allFolders, 'errors')).toBe(1);
+    expect(await clearHotfolderArea(ws, allFolders, 'pending')).toBe(1);
   });
 });

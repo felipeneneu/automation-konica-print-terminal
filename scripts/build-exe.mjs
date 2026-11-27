@@ -10,6 +10,7 @@ const bundlePath = path.join(distDir, 'bundle.cjs');
 const seaConfigPath = path.join(distDir, 'sea-config.json');
 const blobPath = path.join(distDir, 'sea-prep.blob');
 const exePath = path.join(distDir, 'konica-agent.exe');
+const iconPath = path.join(rootDir, 'assets', 'logo.ico');
 
 fs.mkdirSync(distDir, { recursive: true });
 
@@ -41,7 +42,7 @@ execFileSync(process.execPath, ['--experimental-sea-config', seaConfigPath], {
   stdio: 'inherit',
 });
 
-console.log('3/4 Copiando runtime Node para konica-agent.exe...');
+console.log('3/5 Copiando runtime Node para konica-agent.exe...');
 fs.copyFileSync(process.execPath, exePath);
 
 try {
@@ -50,7 +51,23 @@ try {
   // signtool opcional no Windows; postject funciona com --overwrite
 }
 
-console.log('4/4 Injetando bundle no konica-agent.exe com postject...');
+console.log('4/5 Aplicando metadados e logo (Automation Pro Konica)...');
+const { rcedit } = await import('rcedit');
+const rceditOptions = {
+  'version-string': {
+    ProductName: 'Automation Pro Konica',
+    FileDescription: 'Automation Pro Konica',
+  },
+};
+if (fs.existsSync(iconPath)) {
+  rceditOptions.icon = iconPath;
+  console.log(`    Logo aplicado: ${iconPath}`);
+} else {
+  console.log('    Sem assets/logo.ico (adicione um .ico nessa pasta para customizar o ícone).');
+}
+await rcedit(exePath, rceditOptions);
+
+console.log('5/5 Injetando bundle no konica-agent.exe com postject...');
 const postjectBin = path.join(rootDir, 'node_modules', '.bin', 'postject.cmd');
 execFileSync(
   postjectBin,
