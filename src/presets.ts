@@ -11,7 +11,7 @@ export interface ScriptConfig {
   tray?: string;
   paperProfile?: string | number;
   duplex?: '4x4' | '4x0';
-  binding?: 'Left' | 'Top';
+  binding?: 'Left' | 'Right' | 'Top';
   copies?: number;
   colorMode?: 'Auto' | 'Color' | 'Grayscale';
   faceUp?: boolean;
@@ -24,7 +24,7 @@ export interface JobConfigChoice {
   tray: InputTrayInfo | null;
   profile: PaperProfileInfo | null;
   duplex: '4x4' | '4x0';
-  binding: 'Left' | 'Top';
+  binding: 'Left' | 'Right' | 'Top';
   copies: number;
   colorMode: 'Auto' | 'Color' | 'Grayscale';
   faceUp: boolean;
@@ -57,10 +57,10 @@ export function buildConfiguredJobData(
   pf.Layout = choice.layout;
   pf.Orientation = choice.orientation;
 
-  // Frente e verso
+  // Frente e verso (4x0 usa Top bind por padrão; 4x4 usa Right bind por padrão)
+  pf.Binding = choice.binding;
   if (choice.duplex === '4x4') {
     pf.Duplex = 'True';
-    pf.Binding = choice.binding;
   } else {
     pf.Duplex = 'False';
   }

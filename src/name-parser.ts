@@ -12,7 +12,7 @@ export interface ParsedJobHints {
   matchedTray: InputTrayInfo | null;
   copies: number | null;
   printOverride: boolean | null;
-  binding: 'Left' | 'Top' | null;
+  binding: 'Left' | 'Right' | 'Top' | null;
   colorMode: 'Auto' | 'Color' | 'Grayscale' | null;
   faceUp: boolean | null;
   layout: 'None' | 'Booklet' | 'NUp' | null;
@@ -133,10 +133,12 @@ export function parseJobFileName(
   }
 
   // 9. Giro (Binding), Cor, Acabamento, Layout e Orientação
-  let binding: 'Left' | 'Top' | null = null;
+  let binding: 'Left' | 'Right' | 'Top' | null = null;
   if (/\bborda\s*curta\b|\btop\b/.test(norm)) {
     binding = 'Top';
-  } else if (/\bborda\s*longa\b/.test(norm)) {
+  } else if (/\bborda\s*direita\b|\bright\b/.test(norm)) {
+    binding = 'Right';
+  } else if (/\bborda\s*longa\b|\bborda\s*esquerda\b|\bleft\b/.test(norm)) {
     binding = 'Left';
   }
 

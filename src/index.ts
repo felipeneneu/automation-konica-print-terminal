@@ -222,7 +222,7 @@ async function buildChoiceInteractively(
   let tray: InputTrayInfo | null = defaultTray;
   let profile: PaperProfileInfo | null = defaultProfile;
   let duplex: '4x4' | '4x0' = defaultDuplex;
-  let binding: 'Left' | 'Top' = 'Left';
+  let binding: 'Left' | 'Right' | 'Top' = duplex === '4x4' ? 'Right' : 'Top';
   let colorMode: 'Auto' | 'Color' | 'Grayscale' = 'Auto';
   let faceUp = true;
   let layout: 'None' | 'Booklet' | 'NUp' = 'None';
@@ -236,8 +236,10 @@ async function buildChoiceInteractively(
     const isDuplex = await askYesNo(rl, 'Imprimir frente e verso (4x4)?', defaultDuplex === '4x4');
     duplex = isDuplex ? '4x4' : '4x0';
     if (isDuplex) {
-      const topBind = await askYesNo(rl, 'Virar pela borda curta (topo)?', false);
-      binding = topBind ? 'Top' : 'Left';
+      const rightBind = await askYesNo(rl, 'Virar pela borda direita (Right Bind)? (Não = Top)', true);
+      binding = rightBind ? 'Right' : 'Top';
+    } else {
+      binding = 'Top';
     }
     const isColor = await askYesNo(rl, 'Impressão colorida?', true);
     colorMode = isColor ? 'Auto' : 'Grayscale';
@@ -291,11 +293,12 @@ function buildChoiceFromScript(
     profile = profiles.find((p) => p.MainPaperProfileIndex === tray.MainPaperProfileIndex) ?? null;
   }
 
+  const resolvedDuplex = args.duplex ?? script.duplex ?? hints.duplex ?? '4x0';
   return {
     tray,
     profile,
-    duplex: args.duplex ?? script.duplex ?? hints.duplex ?? '4x0',
-    binding: script.binding ?? 'Left',
+    duplex: resolvedDuplex,
+    binding: script.binding ?? (resolvedDuplex === '4x4' ? 'Right' : 'Top'),
     copies: args.copies ?? script.copies ?? 1,
     colorMode: script.colorMode ?? 'Auto',
     faceUp: script.faceUp ?? true,

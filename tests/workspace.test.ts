@@ -154,4 +154,27 @@ describe('workspace bootstrap & preset resolution', () => {
     expect(resolved.trayMismatchWarning).toContain('Coucher 250G');
     expect(resolved.trayMismatchWarning).toContain('Coucher 300G');
   });
+
+  it('aplica Top bind por padrao em 4x0 e Right bind por padrao em 4x4 no modo auto', () => {
+    const autoPreset: FolderPreset = {
+      folder: '00-MBT-Auto-Hold',
+      mode: 'auto',
+      tray: 'MBT',
+      duplex: '4x0',
+      copies: 1,
+      colorMode: 'Auto',
+      faceUp: true,
+      layout: 'None',
+      orientation: 'Port',
+      print: false,
+    };
+
+    const simplex = resolveFolderJobChoice('31782 - Etiqueta - adesivo.pdf', autoPreset, MOCK_TRAYS, MOCK_PROFILES);
+    expect(simplex.choice.duplex).toBe('4x0');
+    expect(simplex.choice.binding).toBe('Top');
+
+    const duplex = resolveFolderJobChoice('31783 - Cartao - 4x4 - couche 250g.pdf', autoPreset, MOCK_TRAYS, MOCK_PROFILES);
+    expect(duplex.choice.duplex).toBe('4x4');
+    expect(duplex.choice.binding).toBe('Right');
+  });
 });

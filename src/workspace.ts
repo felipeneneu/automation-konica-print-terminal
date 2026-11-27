@@ -10,7 +10,7 @@ export interface FolderPreset {
   tray: string;
   paperProfile?: string | number;
   duplex: '4x4' | '4x0';
-  binding: 'Left' | 'Top';
+  binding?: 'Left' | 'Right' | 'Top';
   copies: number;
   colorMode: 'Auto' | 'Color' | 'Grayscale';
   faceUp: boolean;
@@ -47,7 +47,6 @@ export const DEFAULT_PRESETS: PresetsFile = {
       mode: 'auto',
       tray: 'MBT',
       duplex: '4x0',
-      binding: 'Left',
       copies: 1,
       colorMode: 'Auto',
       faceUp: true,
@@ -60,7 +59,6 @@ export const DEFAULT_PRESETS: PresetsFile = {
       mode: 'auto',
       tray: 'MBT',
       duplex: '4x0',
-      binding: 'Left',
       copies: 1,
       colorMode: 'Auto',
       faceUp: true,
@@ -74,7 +72,7 @@ export const DEFAULT_PRESETS: PresetsFile = {
       tray: 'MBT',
       paperProfile: 'Coucher 250G',
       duplex: '4x4',
-      binding: 'Left',
+      binding: 'Right',
       copies: 1,
       colorMode: 'Auto',
       faceUp: true,
@@ -88,7 +86,7 @@ export const DEFAULT_PRESETS: PresetsFile = {
       tray: 'MBT',
       paperProfile: 'Coucher 250G',
       duplex: '4x0',
-      binding: 'Left',
+      binding: 'Top',
       copies: 1,
       colorMode: 'Auto',
       faceUp: true,
@@ -102,7 +100,7 @@ export const DEFAULT_PRESETS: PresetsFile = {
       tray: 'MBT',
       paperProfile: 'Coucher 300G',
       duplex: '4x0',
-      binding: 'Left',
+      binding: 'Top',
       copies: 1,
       colorMode: 'Auto',
       faceUp: true,
@@ -116,7 +114,7 @@ export const DEFAULT_PRESETS: PresetsFile = {
       tray: 'MBT',
       paperProfile: 'Adesivo',
       duplex: '4x0',
-      binding: 'Left',
+      binding: 'Top',
       copies: 1,
       colorMode: 'Auto',
       faceUp: true,
@@ -147,7 +145,7 @@ Este arquivo é gerado automaticamente pelo \`konica-agent.exe\`.
 | **Segurar em Hold** | \`[HOLD]\`, \`--hold\` | \`31679 - Flyer - [HOLD].pdf\` |
 | **Frente e Verso** | \`4x4\`, \`duplex\`, \`frente e verso\`, \`f/v\` | \`31679 - Couche 250g - 4x4.pdf\` |
 | **Só Frente** | \`4x0\`, \`1x0\`, \`simplex\`, \`so frente\` | \`31679 - Flyer - 4x0.pdf\` |
-| **Giro (Binding)** | \`borda curta\`, \`top\` \| \`borda longa\` | \`31679 - 4x4 - borda curta.pdf\` |
+| **Giro (Binding)** | \`borda curta\`, \`top\` (padrão \`4x0\`) \| \`borda direita\`, \`right\` (padrão \`4x4\`) \| \`borda longa\`, \`left\` | \`31679 - 4x4 - borda curta.pdf\` |
 | **Cor** | \`pb\`, \`p&b\`, \`mono\`, \`grayscale\` \| \`cor\`, \`color\` | \`31679 - Contrato - pb.pdf\` |
 | **Face Up / Down** | \`faceup\` \| \`facedown\` | \`31679 - Cartaz - facedown.pdf\` |
 | **Layout** | \`booklet\`, \`livreto\` \| \`nup\` | \`31679 - Revista - booklet.pdf\` |
@@ -254,11 +252,15 @@ export function resolveFolderJobChoice(
   const duplex =
     preset.mode === 'auto' ? (hints.duplex ?? preset.duplex) : preset.duplex;
 
+  const defaultBinding: 'Left' | 'Right' | 'Top' = duplex === '4x4' ? 'Right' : 'Top';
+
   const choice: JobConfigChoice = {
     tray,
     profile,
     duplex,
-    binding: hints.binding ?? preset.binding,
+    binding:
+      hints.binding ??
+      (preset.mode === 'auto' ? defaultBinding : (preset.binding ?? defaultBinding)),
     copies: hints.copies ?? preset.copies ?? 1,
     colorMode: hints.colorMode ?? preset.colorMode,
     faceUp: hints.faceUp ?? preset.faceUp,
