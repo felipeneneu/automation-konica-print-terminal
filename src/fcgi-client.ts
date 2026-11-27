@@ -194,12 +194,12 @@ export class KonicaFcgiClient {
 
   async getHoldJobs(
     containerId: number = KONICA_HOLD_CONTAINER,
-  ): Promise<Array<{ jobId: number; name: string; status?: string; notRiped?: string }>> {
+  ): Promise<Array<{ jobId: number; name: string; userName?: string; status?: string; notRiped?: string }>> {
     const res = await this.get<{
-      jobList?: Array<{ jobId: number; name: string; status?: string; notRiped?: string }>;
+      jobList?: Array<{ jobId: number; name: string; userName?: string; status?: string; notRiped?: string }>;
       jobLists?: Array<{
         containerId: number;
-        jobs?: Array<{ jobId: number; name: string; status?: string; notRiped?: string }>;
+        jobs?: Array<{ jobId: number; name: string; userName?: string; status?: string; notRiped?: string }>;
       }>;
     }>('/jobList.fcgi', { containerId });
     if (Array.isArray(res.jobLists)) {
@@ -302,6 +302,16 @@ export class KonicaFcgiClient {
       params.print = true;
     }
     await this.post('/setJobDetailsAndUnlock.fcgi', params);
+  }
+
+  async printHoldJobs(jobIds: number[], containerId: number = KONICA_HOLD_CONTAINER): Promise<void> {
+    if (jobIds.length === 0) return;
+    await this.lockJobs(jobIds, containerId);
+    const endpoint = jobIds.length > 1 ? '/jobGroupPrintAndUnlock.fcgi' : '/jobPrintAndUnlock.fcgi';
+    await this.post(endpoint, {
+      containerId,
+      jobId: jobIds.join(','),
+    });
   }
 
   async deleteJobs(jobIds: number[], containerId: number = KONICA_HOLD_CONTAINER): Promise<void> {

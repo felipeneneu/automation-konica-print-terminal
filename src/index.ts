@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
+import { runAgentMode } from './agent.js';
 import {
   KonicaFcgiClient,
   type InputTrayInfo,
@@ -20,11 +21,22 @@ interface CliArgs {
   scriptPath?: string;
   auto: boolean;
   watch: boolean;
+  agent: boolean;
+  interactive: boolean;
   tray?: string;
   duplex?: '4x4' | '4x0';
   copies?: number;
   print?: boolean;
   user: string;
+  userExplicit?: string;
+}
+
+function getAppBaseDir(): string {
+  const execName = path.basename(process.execPath).toLowerCase();
+  if (execName !== 'node.exe' && execName !== 'node' && execName !== 'tsx.exe') {
+    return path.dirname(process.execPath);
+  }
+  return process.cwd();
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -32,7 +44,9 @@ function parseCliArgs(argv: string[]): CliArgs {
     inputs: [],
     auto: false,
     watch: false,
-    user: process.env.KONICA_USER || 'GraficaOS',
+    agent: false,
+    interactive: false,
+    user: process.env.KONICA_USER || 'automation pro',
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -43,6 +57,10 @@ function parseCliArgs(argv: string[]): CliArgs {
       result.auto = true;
     } else if (arg === '--watch') {
       result.watch = true;
+    } else if (arg === '--agent') {
+      result.agent = true;
+    } else if (arg === '--interactive') {
+      result.interactive = true;
     } else if (arg === '--print') {
       result.print = true;
     } else if (arg === '--tray' && argv[i + 1]) {
@@ -53,7 +71,9 @@ function parseCliArgs(argv: string[]): CliArgs {
     } else if (arg === '--copies' && argv[i + 1]) {
       result.copies = Number(argv[++i]) || 1;
     } else if (arg === '--user' && argv[i + 1]) {
-      result.user = argv[++i];
+      const val = argv[++i];
+      result.user = val;
+      result.userExplicit = val;
     } else if (!arg.startsWith('--')) {
       result.inputs.push(arg);
     }
@@ -394,6 +414,13 @@ async function watchDirectoryLoop(
 
 async function main(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2));
+
+  // Modo padrão ao abrir o .exe (sem argumentos) ou com --agent: sobe o hotfolder imediatamente
+  if (args.agent || (args.inputs.length === 0 && !args.interactive && !args.scriptPath)) {
+    await runAgentMode(getAppBaseDir(), args.userExplicit);
+    return;
+  }
+
   const client = new KonicaFcgiClient();
 
   console.log('=======================================================');
@@ -526,10 +553,7 @@ async function main(): Promise<void> {
   }
 }
 
-const isDirectRun =
-  process.argv[1] &&
-  import.meta.url.endsWith(path.basename(process.argv[1]).replace(/\\/g, '/'));
-if (isDirectRun) {
+if (!process.env.VITEST) {
   main().catch((err) => {
     console.error('\n[ERRO]', err instanceof Error ? err.message : err);
     process.exit(1);
