@@ -66,6 +66,16 @@ function assertOkFcgi<T>(data: T & FcgiErrorResult, context: string): T {
   return data;
 }
 
+export function matchesSubmittedJobName(jobName: string, fileName: string): boolean {
+  if (!jobName) return false;
+  const baseNameNoExt = fileName.replace(/\.pdf$/i, '');
+  if (jobName === fileName || jobName === baseNameNoExt || jobName.includes(baseNameNoExt)) {
+    return true;
+  }
+  // A Konica trunca nomes de job em 63 caracteres na fila Hold; aceita prefixo truncado.
+  return jobName.length >= 30 && (fileName.startsWith(jobName) || baseNameNoExt.startsWith(jobName));
+}
+
 export class KonicaFcgiClient {
   private session: KonicaSession | null = null;
 
@@ -221,7 +231,6 @@ export class KonicaFcgiClient {
 
     const bytes = await fs.readFile(filePath);
     const fileName = uploadFileName ?? path.basename(filePath).replace(/\.processing$/i, '');
-    const baseNameNoExt = fileName.replace(/\.pdf$/i, '');
     const blob = new Blob([bytes], { type: 'application/pdf' });
 
     const form = new FormData();
@@ -246,9 +255,7 @@ export class KonicaFcgiClient {
     for (let attempt = 0; attempt < 30; attempt++) {
       const jobs = await this.getHoldJobs(containerId);
       const candidates = jobs.filter(
-        (j) =>
-          !beforeIds.has(j.jobId) &&
-          (j.name === fileName || j.name === baseNameNoExt || j.name.includes(baseNameNoExt)),
+        (j) => !beforeIds.has(j.jobId) && matchesSubmittedJobName(j.name, fileName),
       );
       const settled = candidates.find((j) => j.jobId < 100_000_000 && j.status !== 'riping');
       if (settled) {
