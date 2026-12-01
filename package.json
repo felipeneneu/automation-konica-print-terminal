@@ -7,6 +7,7 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "build:exe": "node scripts/build-exe.mjs",
+    "build:installer": "node scripts/build-installer.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

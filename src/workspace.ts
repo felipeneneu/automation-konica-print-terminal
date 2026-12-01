@@ -292,6 +292,7 @@ export function sanitizeFolderName(name: string): string {
 export async function syncProfileFolders(
   ws: BootstrappedWorkspace,
   profiles: PaperProfileInfo[],
+  onFolderCreated?: (folderName: string) => void,
 ): Promise<FolderPreset[]> {
   const existingFolders = new Set(ws.presets.folders.map((f) => f.folder.toLowerCase()));
   const existingProfiles = new Set(
@@ -325,7 +326,18 @@ export async function syncProfileFolders(
       print: false,
     };
 
-    await fs.mkdir(path.join(ws.hotfolderDir, folderName), { recursive: true });
+    const targetDir = path.join(ws.hotfolderDir, folderName);
+    let existed = true;
+    try {
+      await fs.access(targetDir);
+    } catch {
+      existed = false;
+    }
+
+    await fs.mkdir(targetDir, { recursive: true });
+    if (!existed) {
+      onFolderCreated?.(folderName);
+    }
     synced.push(preset);
     existingFolders.add(folderName.toLowerCase());
     existingProfiles.add(normName);

@@ -14,7 +14,8 @@ import {
   resolvePdfFiles,
 } from './interactive.js';
 import { parseJobFileName } from './name-parser.js';
-import { buildConfiguredJobData } from './presets.js';
+import { sendConfiguredJobWithLoader } from './job-sender.js';
+import { formatDurationShort } from './progress-loader.js';
 import {
   bootstrapWorkspace,
   clearHotfolderArea,
@@ -23,6 +24,18 @@ import {
   type BootstrappedWorkspace,
   type FolderPreset,
 } from './workspace.js';
+import {
+  badge,
+  boxBottom,
+  boxDivider,
+  boxRow,
+  boxTop,
+  getTerminalWidth,
+  isColorEnabled,
+  renderPaperBar,
+  style,
+  truncateVisual,
+} from './ui/ansi.js';
 
 interface AgentState {
   deviceName: string;
@@ -34,7 +47,9 @@ interface AgentState {
   sentCount: number;
   errorCount: number;
   logs: string[];
+  showFolders: boolean;
   interactiveActive: boolean;
+  activeTransfer: boolean;
 }
 
 function getGreeting(): string {
@@ -110,45 +125,156 @@ async function copyFileSafe(src: string, destDir: string, fileName: string): Pro
   return target;
 }
 
+function formatLogLine(line: string, color: boolean): string {
+  const match = line.match(/^(\[\d{2}:\d{2}:\d{2}\])\s*(.*)$/);
+  if (!match) return line;
+  const [, ts, body] = match;
+  const tsStyled = style.gray(ts, color);
+
+  if (body.startsWith('✔')) return `${tsStyled} ${style.brightGreen(body, color)}`;
+  if (body.startsWith('✖')) return `${tsStyled} ${style.brightRed(body, color)}`;
+  if (body.startsWith('⚠')) return `${tsStyled} ${style.brightYellow(body, color)}`;
+  if (body.startsWith('📥') || body.startsWith('📁')) {
+    return `${tsStyled} ${style.brightCyan(body, color)}`;
+  }
+  if (body.startsWith('🧹')) return `${tsStyled} ${style.magenta(body, color)}`;
+  if (body.startsWith('Enviando')) return `${tsStyled} ${style.cyan(body, color)}`;
+  return `${tsStyled} ${style.white(body, color)}`;
+}
+
+const AUTOMATION_PRO_BANNER = [
+  '    ___         __                        __  _                ____           ',
+  '   /   | __  __/ /_____  ____ ___  ____ _/ /_(_)___  ____     / __ \\_________ ',
+  '  / /| |/ / / / __/ __ \\/ __ `__ \\/ __ `/ __/ / __ \\/ __ \\   / /_/ / ___/ __ \\',
+  ' / ___ / /_/ / /_/ /_/ / / / / / / /_/ / /_/ / /_/ / / / /  / ____/ /  / /_/ /',
+  '/_/  |_\\__,_/\\__/\\____/_/ /_/ /_/\\__,_/\\__/_/\\____/_/ /_/  /_/   /_/   \\____/ ',
+];
+
+const KONICA_BANNER = [
+  '    __ __            _           ',
+  '   / //_/___  ____  (_)________ _',
+  '  / ,< / __ \\/ __ \\/ / ___/ __ `/',
+  ' / /| / /_/ / / / / / /__/ /_/ / ',
+  '/_/ |_\\____/_/ /_/_/\\___/\\__,_/  ',
+];
+
+function centerAsciiBlock(block: string[], targetWidth: number): string[] {
+  const maxLen = Math.max(...block.map((l) => l.length));
+  const pad = Math.max(0, Math.floor((targetWidth - maxLen) / 2));
+  const prefix = ' '.repeat(pad);
+  return block.map((line) => `${prefix}${line}`);
+}
+
 function renderDashboard(ws: BootstrappedWorkspace, state: AgentState): void {
-  if (state.interactiveActive) return;
+  if (state.interactiveActive || state.activeTransfer) return;
   if (process.stdout.isTTY) {
     process.stdout.write('\x1Bc');
   }
-  const mbt = state.trays.find((t) => t.trayId === 'MBT') ?? state.trays[0];
-  const mbtLabel = mbt
-    ? `${mbt.trayId}: ${mbt.MainPaperProfileName || mbt.MediaTypeAuto} (${mbt.paperAmount}%)`
-    : 'Nenhuma bandeja lida';
 
-  console.log('======================================================================');
-  console.log(`  ${getGreeting()}! Bem-vindo ao Automation Pro Konica`);
-  console.log(`  Impressora: ${state.deviceName}  |  Usuário: ${state.user}`);
-  console.log('======================================================================');
-  console.log(`  Bypass/Bandeja : ${mbtLabel}`);
-  console.log(`  Perfis Konica  : ${state.profiles.length} perfil(is) carregado(s)`);
-  console.log(`  Fila Hold      : ${state.holdCount} job(s) de "${state.user}"`);
-  console.log(`  Sessão atual   : ${state.sentCount} enviado(s) | ${state.errorCount} erro(s)`);
-  console.log(`  Hotfolder raiz : ${ws.hotfolderDir}`);
-  console.log('----------------------------------------------------------------------');
-  console.log(`  Pastas ativas (${state.activeFolders.length}):`);
-  for (const f of state.activeFolders) {
-    const action = f.print ? 'IMPRIMIR DIRETO' : 'HOLD';
-    const profile = f.mode === 'auto' ? 'Auto (nome)' : String(f.paperProfile ?? '-');
-    console.log(`   - ${f.folder.padEnd(28)} -> ${f.tray} | ${profile} | ${f.duplex} | ${action}`);
+  const color = isColorEnabled();
+  const width = getTerminalWidth(80, 108);
+  const mbt = state.trays.find((t) => t.trayId === 'MBT') ?? state.trays[0];
+  const mbtProfile = mbt ? mbt.MainPaperProfileName || mbt.MediaTypeAuto : 'Nenhuma bandeja';
+  const mbtPct = mbt ? Number(mbt.paperAmount ?? 0) : 0;
+  const mbtBar = mbt ? renderPaperBar(mbtPct, 10, color) : style.gray('—', color);
+
+  const lines: string[] = [];
+  for (const bannerLine of [
+    ...centerAsciiBlock(AUTOMATION_PRO_BANNER, width),
+    ...centerAsciiBlock(KONICA_BANNER, width),
+  ]) {
+    lines.push(style.green(bannerLine, color));
   }
-  console.log('----------------------------------------------------------------------');
-  console.log('  [P]+Enter Imprimir Hold | [R]+Enter Atualizar | [L]+Enter Limpar | [Q]+Enter Sair');
-  console.log('  Ou arraste 1+ PDF(s) aqui e aperte Enter para enviar direto pelo terminal.');
-  console.log('----------------------------------------------------------------------');
-  console.log('  Últimos eventos:');
-  if (state.logs.length === 0) {
-    console.log('   (aguardando PDFs nas pastas ou arrastados no terminal...)');
-  } else {
-    for (const line of state.logs) {
-      console.log(`   ${line}`);
+  lines.push(boxTop(width, color));
+
+  const titleLeft = `${style.brightCyan('◆ AUTOMATION PRO KONICA', color)}  ${style.gray('·', color)}  ${style.white(`${getGreeting()}!`, color)}`;
+  const statusRight = badge('ONLINE', 'green', color);
+  lines.push(boxRow(`${titleLeft}   ${statusRight}`, width, color));
+
+  const printerLine = `${style.gray('Impressora:', color)} ${style.bold(style.white(state.deviceName, color), color)}  ${style.gray('|', color)}  ${style.gray('Usuário:', color)} ${style.brightCyan(state.user, color)}`;
+  lines.push(boxRow(printerLine, width, color));
+  lines.push(boxDivider(width, color));
+
+  const trayLine = `${style.gray('Bandeja MBT   :', color)} ${style.white(truncateVisual(mbtProfile, 30), color)}  ${mbtBar}`;
+  const queueLine = `${style.gray('Perfis Konica :', color)} ${style.brightCyan(String(state.profiles.length), color)} ${style.gray('carregado(s)', color)}   ${style.gray('│', color)}   ${style.gray('Fila Hold:', color)} ${style.brightYellow(String(state.holdCount), color)} ${style.gray('job(s)', color)}`;
+  const sentStyled =
+    state.sentCount > 0
+      ? style.brightGreen(`${state.sentCount} enviado(s)`, color)
+      : style.gray('0 enviado(s)', color);
+  const errStyled =
+    state.errorCount > 0
+      ? style.brightRed(`${state.errorCount} erro(s)`, color)
+      : style.gray('0 erro(s)', color);
+  const foldersToggleHint = state.showFolders
+    ? style.brightCyan('[F] ocultar', color)
+    : style.gray('[F] ver lista', color);
+  const sessionLine = `${style.gray('Sessão atual  :', color)} ${sentStyled}  ${style.gray('|', color)}  ${errStyled}   ${style.gray('│', color)}   ${style.gray('Pastas:', color)} ${style.white(String(state.activeFolders.length), color)} ${foldersToggleHint}`;
+  const hotfolderMax = Math.max(24, width - 22);
+  const hotfolderLine = `${style.gray('Hotfolder     :', color)} ${style.dim(truncateVisual(ws.hotfolderDir, hotfolderMax), color)}`;
+
+  lines.push(boxRow(trayLine, width, color));
+  lines.push(boxRow(queueLine, width, color));
+  lines.push(boxRow(sessionLine, width, color));
+  lines.push(boxRow(hotfolderLine, width, color));
+
+  if (state.showFolders) {
+    lines.push(boxDivider(width, color));
+    lines.push(
+      boxRow(
+        style.bold(style.brightCyan(`Pastas ativas (${state.activeFolders.length}):`, color), color),
+        width,
+        color,
+      ),
+    );
+    const nameMax = Math.max(20, width - 48);
+    for (const f of state.activeFolders) {
+      const actionBadge = f.print ? badge('IMPRIMIR', 'green', color) : badge('HOLD', 'yellow', color);
+      const duplexBadge =
+        f.duplex === '4x4' ? style.magenta('4x4', color) : style.brightBlue('4x0', color);
+      const folderName = truncateVisual(f.folder, nameMax).padEnd(nameMax);
+      const profileName = f.mode === 'auto' ? 'Auto (nome)' : truncateVisual(String(f.paperProfile ?? '-'), 18);
+      lines.push(
+        boxRow(
+          ` ${style.white(folderName, color)}  ${style.gray('→', color)} ${duplexBadge} ${actionBadge} ${style.gray(profileName, color)}`,
+          width,
+          color,
+        ),
+      );
     }
   }
-  process.stdout.write('\n> ');
+
+  lines.push(boxDivider(width, color));
+  const cmdBar = [
+    `${style.brightCyan('[P]', color)} ${style.white('Imprimir Hold', color)}`,
+    `${style.brightCyan('[R]', color)} ${style.white('Atualizar', color)}`,
+    `${style.brightCyan('[L]', color)} ${style.white('Limpar', color)}`,
+    `${style.brightCyan('[F]', color)} ${style.white(state.showFolders ? 'Ocultar pastas' : 'Pastas', color)}`,
+    `${style.brightRed('[Q]', color)} ${style.white('Sair', color)}`,
+  ].join(style.gray('  ·  ', color));
+  lines.push(boxRow(cmdBar, width, color));
+  lines.push(
+    boxRow(
+      style.dim('Arraste 1+ PDF(s) aqui e aperte Enter para enviar direto pelo terminal.', color),
+      width,
+      color,
+    ),
+  );
+  lines.push(boxDivider(width, color));
+  lines.push(boxRow(style.bold(style.white('Últimos eventos', color), color), width, color));
+
+  if (state.logs.length === 0) {
+    lines.push(
+      boxRow(style.dim('  (aguardando PDFs nas pastas ou arrastados no terminal...)', color), width, color),
+    );
+  } else {
+    for (const line of state.logs) {
+      lines.push(boxRow(`  ${formatLogLine(line, color)}`, width, color));
+    }
+  }
+
+  lines.push(boxBottom(width, color));
+  console.log(lines.join('\n'));
+  process.stdout.write(style.brightCyan('\n❯ ', color));
 }
 
 async function refreshMachineState(
@@ -164,7 +290,9 @@ async function refreshMachineState(
   state.deviceName = deviceName;
   state.trays = trays;
   state.profiles = profiles;
-  state.activeFolders = await syncProfileFolders(ws, profiles);
+  state.activeFolders = await syncProfileFolders(ws, profiles, (folderName) => {
+    pushLog(state, `📁 Nova pasta criada: ${folderName}`);
+  });
   state.holdCount = holdJobs.filter(
     (j) => !j.userName || j.userName.toLowerCase() === state.user.toLowerCase(),
   ).length;
@@ -205,17 +333,19 @@ async function processFolderPdf(
     pushLog(state, `Enviando "${fileName}" (${preset.folder})...`);
     renderDashboard(ws, state);
 
-    const jobId = await client.submitPdf(processingPath, undefined, false, fileName);
-    const details = await client.getJobDetails(jobId);
-    await client.lockJobs([jobId]);
-    const updated = buildConfiguredJobData(details, choice);
-    await client.setJobDetailsAndUnlock([jobId], updated, { print: choice.printNow });
+    state.activeTransfer = true;
+    const { jobId, elapsedMs } = await sendConfiguredJobWithLoader(
+      client,
+      processingPath,
+      fileName,
+      choice,
+    );
 
     await moveFileSafe(processingPath, path.join(ws.sentDir, getDateFolderName()), fileName);
     state.sentCount += 1;
     pushLog(
       state,
-      `✔ OK #${jobId} "${fileName}" -> ${choice.tray?.trayId ?? 'MBT'} | ${choice.duplex} | ${choice.copies}x | ${choice.printNow ? 'IMPRIMINDO' : 'HOLD'}`,
+      `✔ OK #${jobId} "${fileName}" -> ${choice.tray?.trayId ?? 'MBT'} | ${choice.duplex} | ${choice.copies}x | ${choice.printNow ? 'IMPRIMINDO' : 'HOLD'} (${formatDurationShort(elapsedMs)})`,
     );
   } catch (err) {
     state.errorCount += 1;
@@ -227,6 +357,8 @@ async function processFolderPdf(
     } catch {
       // ignora falha secundária ao mover arquivo de erro
     }
+  } finally {
+    state.activeTransfer = false;
   }
 }
 
@@ -267,23 +399,20 @@ async function handleTerminalDroppedFiles(
     try {
       console.log(`\n[Configuração manual] "${fileName}" não identificou o papel pelo nome.`);
       const choice = await buildChoiceInteractively(rl, file, state.trays, state.profiles);
-      console.log(`Enviando "${fileName}"...`);
-      const jobId = await client.submitPdf(file, undefined, false, fileName);
-      const details = await client.getJobDetails(jobId);
-      await client.lockJobs([jobId]);
-      const updated = buildConfiguredJobData(details, choice);
-      await client.setJobDetailsAndUnlock([jobId], updated, { print: choice.printNow });
+      state.activeTransfer = true;
+      const { jobId, elapsedMs } = await sendConfiguredJobWithLoader(client, file, fileName, choice);
       await copyFileSafe(file, path.join(ws.sentDir, getDateFolderName()), fileName);
       state.sentCount += 1;
       pushLog(
         state,
-        `✔ OK #${jobId} "${fileName}" -> ${choice.tray?.trayId ?? 'MBT'} | ${choice.duplex} | ${choice.copies}x | ${choice.printNow ? 'IMPRIMINDO' : 'HOLD'}`,
+        `✔ OK #${jobId} "${fileName}" -> ${choice.tray?.trayId ?? 'MBT'} | ${choice.duplex} | ${choice.copies}x | ${choice.printNow ? 'IMPRIMINDO' : 'HOLD'} (${formatDurationShort(elapsedMs)})`,
       );
     } catch (err) {
       state.errorCount += 1;
       const msg = err instanceof Error ? err.message : String(err);
       pushLog(state, `✖ ERRO "${fileName}": ${msg}`);
     } finally {
+      state.activeTransfer = false;
       state.interactiveActive = false;
     }
   }
@@ -312,14 +441,17 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
     sentCount: 0,
     errorCount: 0,
     logs: [],
+    showFolders: false,
     interactiveActive: false,
+    activeTransfer: false,
   };
 
   await refreshMachineState(client, ws, state);
   pushLog(state, `${getGreeting()}! Agente iniciado e monitorando ${state.activeFolders.length} pastas.`);
   renderDashboard(ws, state);
 
-  let busy = false;
+  let activeScanPromise: Promise<void> | null = null;
+  let rescanRequested = false;
   let stopped = false;
   const watchers = new Map<string, FSWatcher>();
 
@@ -338,32 +470,46 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
     }
   };
 
-  const scanAllFolders = async () => {
-    if (busy || stopped || state.interactiveActive) return;
-    busy = true;
-    try {
-      ensureWatchers();
-      for (const preset of state.activeFolders) {
-        if (stopped || state.interactiveActive) break;
-        const dirPath = path.join(ws.hotfolderDir, preset.folder);
-        const entries = await fs.readdir(dirPath, { withFileTypes: true }).catch(() => []);
-        const pdfs = entries
-          .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.pdf'))
-          .map((e) => path.join(dirPath, e.name))
-          .sort((a, b) => a.localeCompare(b));
+  const runScanPass = async () => {
+    ensureWatchers();
+    for (const preset of state.activeFolders) {
+      if (stopped || state.interactiveActive) break;
+      const dirPath = path.join(ws.hotfolderDir, preset.folder);
+      const entries = await fs.readdir(dirPath, { withFileTypes: true }).catch(() => []);
+      const pdfs = entries
+        .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.pdf'))
+        .map((e) => path.join(dirPath, e.name))
+        .sort((a, b) => a.localeCompare(b));
 
-        for (const pdf of pdfs) {
-          if (stopped || state.interactiveActive) break;
-          const stable = await waitForStableFile(pdf);
-          if (!stable) continue;
-          await processFolderPdf(client, ws, preset, pdf, state);
-          await refreshMachineState(client, ws, state).catch(() => {});
-          renderDashboard(ws, state);
-        }
+      for (const pdf of pdfs) {
+        if (stopped || state.interactiveActive) break;
+        const stable = await waitForStableFile(pdf);
+        if (!stable) continue;
+        await processFolderPdf(client, ws, preset, pdf, state);
+        await refreshMachineState(client, ws, state).catch(() => {});
+        renderDashboard(ws, state);
       }
-    } finally {
-      busy = false;
     }
+  };
+
+  const scanAllFolders = async (): Promise<void> => {
+    if (stopped || state.interactiveActive) return;
+    if (activeScanPromise) {
+      rescanRequested = true;
+      await activeScanPromise;
+      return;
+    }
+
+    activeScanPromise = (async () => {
+      do {
+        rescanRequested = false;
+        await runScanPass();
+      } while (rescanRequested && !stopped && !state.interactiveActive);
+    })().finally(() => {
+      activeScanPromise = null;
+    });
+
+    await activeScanPromise;
   };
 
   ensureWatchers();
@@ -376,7 +522,7 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
   }, 1000);
 
   const statusTimer = setInterval(async () => {
-    if (busy || stopped || state.interactiveActive) return;
+    if (activeScanPromise || stopped || state.interactiveActive || state.activeTransfer) return;
     await refreshMachineState(client, ws, state).catch(() => {});
     renderDashboard(ws, state);
   }, 10_000);
@@ -412,6 +558,11 @@ export async function runAgentMode(baseDir: string, userOverride?: string): Prom
       if (cmd === 'q') {
         cleanup();
         break;
+      }
+      if (cmd === 'f') {
+        state.showFolders = !state.showFolders;
+        renderDashboard(ws, state);
+        continue;
       }
       if (cmd === 'r') {
         await refreshMachineState(client, ws, state).catch(() => {});

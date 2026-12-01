@@ -1,6 +1,6 @@
 ﻿import { describe, expect, it } from 'vitest';
 import type { InputTrayInfo, PaperProfileInfo } from '../src/fcgi-client.js';
-import { parseJobFileName } from '../src/name-parser.js';
+import { buildPrinterUploadFileName, parseJobFileName } from '../src/name-parser.js';
 import { parseDroppedPaths } from '../src/index.js';
 
 const MOCK_PROFILES: PaperProfileInfo[] = [
@@ -101,6 +101,74 @@ describe('konica-cli parseJobFileName', () => {
     expect(holdRes.printOverride).toBe(false);
     expect(holdRes.colorMode).toBe('Color');
     expect(holdRes.faceUp).toBe(true);
+  });
+
+  it('trata caso real com nome longo, separador middle dot, 320x460 e x3un sem confundir copias', () => {
+    const vinilProfiles: PaperProfileInfo[] = [
+      ...MOCK_PROFILES,
+      {
+        MainPaperProfileIndex: 3,
+        MainPaperProfileName: 'Vinil',
+        TargetPaperSize: 'NoSet',
+        CustomTargetPaperSizeWidth: 0,
+        CustomTargetPaperSizeHeight: 0,
+        FeedDir: 'Auto',
+        MediaTypeAuto: 'CoatedG',
+        MediaWeightAuto: 'Thick7',
+      },
+    ];
+    const traysWith320x460: InputTrayInfo[] = [
+      ...MOCK_TRAYS,
+      {
+        trayId: 'Tray1',
+        MainPaperProfileIndex: 3,
+        MainPaperProfileName: 'Vinil',
+        TargetPaperSize: 'Custom',
+        CustomTargetPaperSizeWidth: 320000,
+        CustomTargetPaperSizeHeight: 460000,
+        paperAmount: 80,
+        FeedDir: 'ShortEdge',
+        MediaTypeAuto: 'CoatedG',
+        MediaWeightAuto: 'Thick7',
+      },
+    ];
+
+    const longName =
+      '134-2 - Kenji Hondo - Impressao em Vinil Fassonon v2 320x460 · x3un · entrega em rolo (sem acabamento) - Impressao - v1.pdf';
+    const hints = parseJobFileName(longName, vinilProfiles, traysWith320x460);
+
+    expect(hints.mediaKeyword).toBe('vinil');
+    expect(hints.copies).toBeNull();
+    expect(hints.customDimensionsMm).toEqual({ width: 320, height: 460 });
+    expect(hints.matchedProfile?.MainPaperProfileName).toBe('Vinil');
+    expect(hints.matchedTray?.trayId).toBe('Tray1');
+    expect(hints.cleanJobName.length).toBeLessThanOrEqual(60);
+    expect(hints.cleanJobName.endsWith('.pdf')).toBe(true);
+    expect(hints.cleanJobName).not.toContain('·');
+    expect(hints.cleanJobName).not.toContain('320x460');
+    expect(hints.cleanJobName).not.toContain('x3un');
+  });
+
+  it('separa parametros via regex antes de enviar e evita colisao entre nomes longos iguais no prefixo', () => {
+    const cleanShort = buildPrinterUploadFileName(
+      '137-1 - Sandocument - LM Cadeiras - 4x0 - Couche 250g - x4 --print.pdf',
+    );
+    expect(cleanShort).toBe('137-1 - Sandocument - LM Cadeiras.pdf');
+
+    const a = buildPrinterUploadFileName(
+      '31810 - João & Maria Confecções Ltda - Catálogo Institucional Verão Frente e Verso - Arte 1 - 4x4 - Couche 250g - x10 --print.pdf',
+    );
+    const b = buildPrinterUploadFileName(
+      '31810 - João & Maria Confecções Ltda - Catálogo Institucional Verão Frente e Verso - Arte 2 - 4x4 - Couche 250g - x10 --print.pdf',
+    );
+    expect(a.length).toBeLessThanOrEqual(60);
+    expect(b.length).toBeLessThanOrEqual(60);
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/^[A-Za-z0-9 ._\-()]+\.pdf$/);
+
+    const onlyParams = buildPrinterUploadFileName('couche 250g - 4x0 --print.pdf');
+    expect(onlyParams.endsWith('.pdf')).toBe(true);
+    expect(onlyParams.length).toBeLessThanOrEqual(60);
   });
 });
 

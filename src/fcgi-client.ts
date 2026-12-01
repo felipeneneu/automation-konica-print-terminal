@@ -1,5 +1,11 @@
+import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
+import { buildPrinterUploadFileName } from './name-parser.js';
+import type { JobTransferProgress } from './progress-loader.js';
 
 export const KONICA_HOLD_CONTAINER = 268435441;
 export const KONICA_ACTIVE_CONTAINER = 268435440;
@@ -66,14 +72,35 @@ function assertOkFcgi<T>(data: T & FcgiErrorResult, context: string): T {
   return data;
 }
 
+function normalizeJobMatchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\.pdf$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function matchesSubmittedJobName(jobName: string, fileName: string): boolean {
   if (!jobName) return false;
   const baseNameNoExt = fileName.replace(/\.pdf$/i, '');
   if (jobName === fileName || jobName === baseNameNoExt || jobName.includes(baseNameNoExt)) {
     return true;
   }
+
+  const normJob = normalizeJobMatchText(jobName);
+  const normBase = normalizeJobMatchText(fileName);
+  if (!normJob || !normBase) return false;
+  if (normJob === normBase || normJob.includes(normBase)) {
+    return true;
+  }
+
   // A Konica trunca nomes de job em 63 caracteres na fila Hold; aceita prefixo truncado.
-  return jobName.length >= 30 && (fileName.startsWith(jobName) || baseNameNoExt.startsWith(jobName));
+  return (
+    normJob.length >= 30 &&
+    (normBase.startsWith(normJob) || fileName.startsWith(jobName) || baseNameNoExt.startsWith(jobName))
+  );
 }
 
 export class KonicaFcgiClient {
@@ -219,43 +246,192 @@ export class KonicaFcgiClient {
     return res.jobList ?? [];
   }
 
+  private async uploadMultipartWithProgress(
+    endpoint: string,
+    fields: Record<string, string>,
+    filePath: string,
+    originalFileName: string,
+    uploadFileName: string,
+    totalBytes: number,
+    startedAt: number,
+    onProgress?: (progress: JobTransferProgress) => void,
+  ): Promise<{ jobId?: number } & FcgiErrorResult> {
+    const boundary = `----KonicaBoundary${crypto.randomBytes(12).toString('hex')}`;
+    const chunks: Buffer[] = [];
+    for (const [key, value] of Object.entries(fields)) {
+      chunks.push(
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`,
+          'utf8',
+        ),
+      );
+    }
+    const safeHeaderName = uploadFileName.replace(/["\r\n]/g, '_');
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${safeHeaderName}"\r\nContent-Type: application/pdf\r\n\r\n`,
+        'utf8',
+      ),
+    );
+    const headBuffer = Buffer.concat(chunks);
+    const tailBuffer = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+    const contentLength = headBuffer.length + totalBytes + tailBuffer.length;
+
+    const targetUrl = new URL(`${this.baseUrl}${endpoint}`);
+    const transport = targetUrl.protocol === 'https:' ? https : http;
+    const inactivityTimeoutMs = Math.max(this.timeoutMs, 120_000);
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const readStream = createReadStream(filePath, { highWaterMark: 64 * 1024 });
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        readStream.destroy();
+        reject(err);
+      };
+
+      const req = transport.request(
+        targetUrl,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': `multipart/form-data; boundary=${boundary}`,
+            'Content-Length': String(contentLength),
+          },
+        },
+        (res) => {
+          const bodyParts: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => bodyParts.push(chunk));
+          res.on('end', () => {
+            if (settled) return;
+            settled = true;
+            const status = res.statusCode ?? 0;
+            if (status < 200 || status >= 300) {
+              reject(new Error(`[Konica FCGI] ${endpoint.replace(/^\//, '')} HTTP ${status}`));
+              return;
+            }
+            const raw = Buffer.concat(bodyParts).toString('utf8');
+            try {
+              resolve(JSON.parse(raw) as { jobId?: number } & FcgiErrorResult);
+            } catch {
+              reject(new Error(`[Konica FCGI] Resposta inválida de ${endpoint}: ${raw.slice(0, 200)}`));
+            }
+          });
+          res.on('error', (err) => fail(err));
+        },
+      );
+
+      req.setTimeout(inactivityTimeoutMs, () => {
+        const err = new Error(`[Konica FCGI] Timeout de inatividade ao enviar "${uploadFileName}".`);
+        req.destroy(err);
+        fail(err);
+      });
+      req.on('error', (err) => fail(err));
+
+      req.write(headBuffer);
+      let bytesSent = 0;
+
+      readStream.on('data', (chunk: string | Buffer) => {
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        bytesSent += buf.length;
+        const canContinue = req.write(buf);
+        onProgress?.({
+          stage: 'uploading',
+          fileName: originalFileName,
+          uploadFileName,
+          bytesSent,
+          totalBytes,
+          elapsedMs: Date.now() - startedAt,
+        });
+        if (!canContinue) {
+          readStream.pause();
+          req.once('drain', () => readStream.resume());
+        }
+      });
+
+      readStream.on('end', () => {
+        onProgress?.({
+          stage: 'uploading',
+          fileName: originalFileName,
+          uploadFileName,
+          bytesSent: totalBytes,
+          totalBytes,
+          elapsedMs: Date.now() - startedAt,
+        });
+        req.end(tailBuffer);
+      });
+
+      readStream.on('error', (err) => {
+        req.destroy(err);
+        fail(err);
+      });
+    });
+  }
+
   async submitPdf(
     filePath: string,
     containerId: number = KONICA_HOLD_CONTAINER,
     riped: boolean = false,
     uploadFileName?: string,
+    onProgress?: (progress: JobTransferProgress) => void,
   ): Promise<number> {
     const s = this.requireSession();
+    const startedAt = Date.now();
+    const originalFileName = path.basename(filePath).replace(/\.processing$/i, '');
+    const safeUploadName =
+      uploadFileName && uploadFileName.length <= 60
+        ? uploadFileName
+        : buildPrinterUploadFileName(uploadFileName ?? originalFileName);
+
+    const stat = await fs.stat(filePath);
+    const totalBytes = stat.size;
+
+    onProgress?.({
+      stage: 'preparing',
+      fileName: originalFileName,
+      uploadFileName: safeUploadName,
+      bytesSent: 0,
+      totalBytes,
+      elapsedMs: Date.now() - startedAt,
+    });
+
     const beforeJobs = await this.getHoldJobs(containerId);
     const beforeIds = new Set(beforeJobs.map((j) => j.jobId));
 
-    const bytes = await fs.readFile(filePath);
-    const fileName = uploadFileName ?? path.basename(filePath).replace(/\.processing$/i, '');
-    const blob = new Blob([bytes], { type: 'application/pdf' });
-
-    const form = new FormData();
-    form.append('containerId', String(containerId));
-    form.append('riped', String(riped));
-    form.append('sessionId', s.sessionId);
-    form.append('viewId', String(s.viewId));
-    form.append('file', blob, fileName);
-
-    const res = await fetch(`${this.baseUrl}/jobSubmit.fcgi`, {
-      method: 'POST',
-      body: form,
-      signal: AbortSignal.timeout(Math.max(this.timeoutMs, 60_000)),
-    });
-    if (!res.ok) {
-      throw new Error(`[Konica FCGI] jobSubmit.fcgi HTTP ${res.status}`);
-    }
-    assertOkFcgi<{ jobId?: number }>(await res.json(), 'jobSubmit.fcgi');
+    const submitRes = await this.uploadMultipartWithProgress(
+      '/jobSubmit.fcgi',
+      {
+        containerId: String(containerId),
+        riped: String(riped),
+        sessionId: s.sessionId,
+        viewId: String(s.viewId),
+      },
+      filePath,
+      originalFileName,
+      safeUploadName,
+      totalBytes,
+      startedAt,
+      onProgress,
+    );
+    assertOkFcgi<{ jobId?: number }>(submitRes, 'jobSubmit.fcgi');
 
     // Após o upload, a Konica cria um ID temporário (10000xxxx) e após o RIP pode converter para xxxx.
     // Aguardamos o job aparecer estável na fila Hold antes de retornar o jobId final.
-    for (let attempt = 0; attempt < 30; attempt++) {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      onProgress?.({
+        stage: 'waiting_rip',
+        fileName: originalFileName,
+        uploadFileName: safeUploadName,
+        bytesSent: totalBytes,
+        totalBytes,
+        elapsedMs: Date.now() - startedAt,
+        attempt,
+      });
+
       const jobs = await this.getHoldJobs(containerId);
       const candidates = jobs.filter(
-        (j) => !beforeIds.has(j.jobId) && matchesSubmittedJobName(j.name, fileName),
+        (j) => !beforeIds.has(j.jobId) && matchesSubmittedJobName(j.name, safeUploadName),
       );
       const settled = candidates.find((j) => j.jobId < 100_000_000 && j.status !== 'riping');
       if (settled) {
@@ -267,7 +443,9 @@ export class KonicaFcgiClient {
       await new Promise((r) => setTimeout(r, 500));
     }
 
-    throw new Error(`[Konica FCGI] Upload aceito, mas jobId não apareceu na fila Hold para "${fileName}".`);
+    throw new Error(
+      `[Konica FCGI] Upload aceito, mas jobId não apareceu na fila Hold para "${safeUploadName}".`,
+    );
   }
 
   async getJobDetails(

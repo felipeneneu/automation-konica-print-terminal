@@ -16,10 +16,10 @@ import {
   resolvePdfFiles,
 } from './interactive.js';
 import { parseJobFileName } from './name-parser.js';
+import { sendConfiguredJobWithLoader } from './job-sender.js';
 
 export { parseDroppedPaths };
 import {
-  buildConfiguredJobData,
   loadScriptConfig,
   type JobConfigChoice,
   type ScriptConfig,
@@ -137,15 +137,7 @@ async function processSingleFile(
   choice: JobConfigChoice,
 ): Promise<void> {
   const name = path.basename(filePath);
-  process.stdout.write(`  -> Enviando "${name}"... `);
-  const jobId = await client.submitPdf(filePath);
-  const details = await client.getJobDetails(jobId);
-  await client.lockJobs([jobId]);
-  const updated = buildConfiguredJobData(details, choice);
-  await client.setJobDetailsAndUnlock([jobId], updated, { print: choice.printNow });
-  console.log(
-    `OK (jobId=${jobId}, ${choice.tray?.trayId ?? '-'}, ${choice.duplex}, ${choice.copies}x, ${choice.printNow ? 'IMPRIMINDO' : 'HOLD'})`,
-  );
+  await sendConfiguredJobWithLoader(client, filePath, name, choice);
 }
 
 /**
